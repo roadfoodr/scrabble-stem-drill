@@ -1,4 +1,6 @@
 const MODEL = 'models/gemini-3.8-live';
+// Tool calls arriving within this window are answered as one batch.
+const TOOL_BATCH_MS = 120;
 
 function bufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -30,6 +32,9 @@ export class GeminiSession {
     this.onTurnComplete = null; // () => void
     this.onGoAway = null;      // (timeLeft) => void; server will close this connection soon
     this.onBeforeToolCalls = null; // async (functionCalls) => void; may delay the batch
+    this.onAfterToolCalls = null;  // (functionCalls, results) => void; may edit results
+    this._pendingCalls = [];
+    this._batchTimer = null;
     this.onError = null;       // (error: Error) => void
     this.onDisconnect = null;  // (info?: { code: number, reason: string, wasClean: boolean }) => void
   }
@@ -245,8 +250,11 @@ export class GeminiSession {
     if (sc?.turnComplete) this.onTurnComplete?.();
 
     // Tool calls (function calling)
+    // Several words in one breath come back as several calls. Collect calls arriving within a
+    // short window and answer them as one batch, so the reply can cover them together.
     if (msg.toolCall?.functionCalls) {
-      this._handleToolCalls(msg.toolCall.functionCalls);
+      this._pendingCalls.push(...msg.toolCall.functionCalls);
+      if (!this._batchTimer) this._batchTimer = setTimeout(() => this._flushToolCalls(), TOOL_BATCH_MS);
     }
 
     if (msg.sessionResumptionUpdate) {
@@ -264,36 +272,31 @@ export class GeminiSession {
 
   // The caller may hold a batch briefly (onBeforeToolCalls returns a promise), e.g. to let
   // a transcript that Gemini sends after its tool call arrive; other messages keep flowing.
-  // The calls in one batch are then answered together, in order.
-  async _handleToolCalls(functionCalls) {
+  // The calls in one batch are then answered together, in one toolResponse.
+  async _flushToolCalls() {
+    const functionCalls = this._pendingCalls;
+    this._pendingCalls = [];
+    this._batchTimer = null;
+    if (!functionCalls.length) return;
     try { await this.onBeforeToolCalls?.(functionCalls); } catch {}
-    // Answer the whole batch synchronously, so every call in it sees the same app state.
-    for (const fc of functionCalls) {
-      console.log('[GeminiSession] toolCall', {
-        name: fc.name,
-        id: fc.id,
-        args: fc.args || {},
-      });
-      let toolResult = { status: 'ok' };
+    // Run the whole batch synchronously, so every call in it sees the same app state.
+    const results = functionCalls.map((fc) => {
+      console.log('[GeminiSession] toolCall', { name: fc.name, id: fc.id, args: fc.args || {} });
       try {
-        toolResult = this.onToolCall?.(fc.name, fc.args || {}) || { status: 'ok' };
+        return this.onToolCall?.(fc.name, fc.args || {}) || { status: 'ok' };
       } catch (error) {
-        toolResult = {
-          status: 'error',
-          message: error instanceof Error ? error.message : String(error),
-        };
+        return { status: 'error', message: error instanceof Error ? error.message : String(error) };
       }
-      // Send tool response so Gemini can continue
-      this._ws?.send(JSON.stringify({
-        toolResponse: {
-          functionResponses: [{
-            id: fc.id,
-            name: fc.name,
-            response: toolResult,
-          }],
-        },
-      }));
-    }
+    });
+    // The caller may rewrite the batch's spoken text (one reply for several words).
+    try { this.onAfterToolCalls?.(functionCalls, results); } catch {}
+    // Keys starting with "_" are app-internal; Gemini doesn't see them.
+    const clean = (r) => Object.fromEntries(Object.entries(r).filter(([k]) => !k.startsWith('_')));
+    this._ws?.send(JSON.stringify({
+      toolResponse: {
+        functionResponses: functionCalls.map((fc, i) => ({ id: fc.id, name: fc.name, response: clean(results[i]) })),
+      },
+    }));
   }
 
   // pcm: ArrayBuffer of 16 kHz mono linear16.
@@ -320,6 +323,10 @@ export class GeminiSession {
   }
 
   disconnect() {
+    // Calls still waiting for their batch belong to a session that is going away.
+    clearTimeout(this._batchTimer);
+    this._batchTimer = null;
+    this._pendingCalls = [];
     if (this._ws) {
       // An explicit 1000 so the proxy can pass the close on to Gemini.
       try { this._ws.close(1000, 'client'); } catch {}

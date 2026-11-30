@@ -15,7 +15,7 @@ ${remaining.length} of ${targets.length} remaining.
 HOW TO RESPOND:
 - If recap mode is not active, begin by announcing: "${stem.toLowerCase()} plus ${letter}. Tell me all the bingos."
 - Every tool response includes spokenText. After a tool call, say the spokenText and nothing else: no extra encouragement, no questions, no offers of hints. If spokenText is empty, say nothing at all.
-- If you call the same tool for several words in one turn, say each word's spokenText once, in order, but say the "left" count only once, at the end.
+- When the user says several words at once, call the tool once per word, all together. The app answers them as one batch: one response carries a spokenText covering every word, and the others have an empty spokenText. Say that one combined spokenText once. Do not add your own per-word confirmations or counts.
 - Never say tool names or describe tool use aloud.
 
 GUESSES:

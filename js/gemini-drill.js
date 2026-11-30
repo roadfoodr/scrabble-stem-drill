@@ -2,7 +2,7 @@ import { GeminiSession } from './gemini-session.js';
 import { AudioCapture } from './audio-capture.js';
 import { AudioPlayback } from './audio-playback.js';
 import { buildChallengePrompt } from './system-prompt.js';
-import { checkGuess, isRackAnagram, leftPhrase, normWord, recapText, say, spoken } from './guess-check.js';
+import { batchText, checkGuess, isRackAnagram, leftPhrase, normWord, recapText, say, spoken } from './guess-check.js';
 
 // Half-duplex: while Gemini's reply is queued or playing, plus this tail, the mic sends
 // silence instead of audio. On a car speaker Gemini otherwise hears itself, cuts itself
@@ -217,6 +217,8 @@ export class GeminiDrill {
       if (performance.now() - t0 >= 100) this._log('guard', `waited ${Math.round(performance.now() - t0)} ms for the transcript`);
     };
 
+    session.onAfterToolCalls = (calls, results) => this._combineGuessReplies(results);
+
     session.onToolCall = (name, args) => {
       this._resetIdle();
       const result = this._dispatchTool(name, args) || { status: 'ok' };
@@ -377,29 +379,32 @@ export class GeminiDrill {
     const checked = checkGuess(word, transcriptAnagram || heard, targets);
     if (checked.rejected) {
       this._emitUiUpdate({ heardText: checked.word });
-      return { status: 'invalid', heard: checked.word, spokenText: spoken.notInSet(checked.word) };
+      return { status: 'invalid', heard: checked.word, spokenText: spoken.notInSet(checked.word), _say: { kind: 'notInSet', word: checked.word } };
     }
 
     const result = this.state.markFound(checked.word);
     if (result === 'invalid') {
       const shown = normWord(heard) || checked.word;
       this._emitUiUpdate({ heardText: shown });
-      return { status: 'invalid', heard: shown, spokenText: spoken.notInSet() };
+      return { status: 'invalid', heard: shown, spokenText: spoken.notInSet(), _say: { kind: 'notInSet', word: null } };
     }
 
     this._emitUiUpdate({ statusText: `${checked.word}: ${result}`, clearHeard: true });
 
     if (result === 'duplicate') {
-      return { status: 'duplicate', word: checked.word, spokenText: spoken.duplicate(checked.word) };
+      return { status: 'duplicate', word: checked.word, spokenText: spoken.duplicate(checked.word), _say: { kind: 'duplicate', word: checked.word } };
     }
 
     if (this.state.allFound) {
+      const recap = this._beginRecap('complete');
       return {
         status: 'correct',
         word: checked.word,
         remainingCount: 0,
         challengeComplete: true,
-        spokenText: `${say(checked.word)}. ${this._beginRecap('complete')}`,
+        spokenText: `${say(checked.word)}. ${recap}`,
+        _say: { kind: 'correct', word: checked.word },
+        _recap: recap,
       };
     }
 
@@ -409,7 +414,30 @@ export class GeminiDrill {
       remainingCount: this.state.remainingCount,
       foundCount: this.state.foundCount,
       spokenText: spoken.correct(checked.word, this.state.remainingCount),
+      _say: { kind: 'correct', word: checked.word },
     };
+  }
+
+  // Several guesses answered together get one reply ("Terrain and trainer. One left.")
+  // instead of one per word with its own count. The combined text goes on the last spoken
+  // response; the others are emptied (the prompt says to say nothing for empty spokenText).
+  _combineGuessReplies(results) {
+    const spokenIdx = results.map((r, i) => (r && r._say && r.spokenText ? i : -1)).filter((i) => i >= 0);
+    if (spokenIdx.length < 2) return;
+    const recap = results.find((r) => r?._recap)?._recap || '';
+    // Gemini sometimes reports one word twice: credited as TAGINES and also "I heard tejanos".
+    // More results than words in the transcript means some are repeats; drop "I heard" first.
+    let items = spokenIdx.map((i) => results[i]._say);
+    const spokenWords = words(this._userTextSinceReopen()).length;
+    while (spokenWords && items.length > spokenWords) {
+      const j = items.map((x) => x.kind).lastIndexOf('misheard');
+      if (j < 0) break;
+      items = items.filter((_, k) => k !== j);
+    }
+    const text = batchText(items, this.state.remainingCount, recap);
+    for (const i of spokenIdx) results[i].spokenText = '';
+    results[spokenIdx[spokenIdx.length - 1]].spokenText = text;
+    this._log('tool', `combined reply: ${text}`);
   }
 
   // A scrap too short to be a guess, or the tail of Gemini's own reply leaking back in
@@ -461,8 +489,9 @@ export class GeminiDrill {
     if (this.state.current.targets.has(w)) return this._handleWordFound(w, w);
     this._emitUiUpdate({ heardText: text });
     // A real anagram of the rack is a wrong answer; anything else is most likely a mishearing.
-    const spokenText = isRackAnagram(w, this.state.current.targets) ? spoken.notInSet(w) : spoken.misheard(text);
-    return { status: 'ok', heard: text, spokenText };
+    const anagram = isRackAnagram(w, this.state.current.targets);
+    const spokenText = anagram ? spoken.notInSet(w) : spoken.misheard(text);
+    return { status: 'ok', heard: text, spokenText, _say: anagram ? { kind: 'notInSet', word: w } : { kind: 'misheard', word: text } };
   }
 
   _handleEndChallenge(reason) {

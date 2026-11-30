@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkGuess, recapText, spoken } from '../js/guess-check.js';
+import { batchText, checkGuess, recapText, spoken } from '../js/guess-check.js';
 import { DATA } from '../js/data.js';
 
 const D = new Set(DATA.SATIRE.D);   // has STAIDER, not STAIRED
@@ -27,6 +27,18 @@ test('spoken text uses lower-case words and spaced letters', () => {
   assert.equal(spoken.duplicate('SEATING'), 'Seating: already got that one.');
   assert.equal(spoken.hintStart('RETAINS'), 'One starts with R E.');
   assert.equal(spoken.reveal('STAIDER'), 'The word is staider: S T A I D E R.');
+});
+
+test('several guesses in one breath get one reply with one count', () => {
+  const c = (word) => ({ kind: 'correct', word });
+  assert.equal(batchText([c('TERRAIN'), c('TRAINER')], 1), 'Terrain and trainer. One left.');
+  assert.equal(batchText([c('TERRAIN'), c('TRAINER')], 0, 'You got all three. Say ready when you are.'),
+    'Terrain and trainer. You got all three. Say ready when you are.');
+  assert.equal(batchText([c('TERRAIN'), { kind: 'duplicate', word: 'RETRAIN' }], 1), 'Terrain. Already had retrain. One left.');
+  assert.equal(batchText([{ kind: 'duplicate', word: 'TERRAIN' }, { kind: 'duplicate', word: 'TRAINER' }], 1),
+    'Terrain and trainer: already got those.');
+  assert.equal(batchText([c('TERRAIN'), { kind: 'notInSet', word: 'RETRAIN' }, { kind: 'misheard', word: 'train' }], 2),
+    'Terrain. Retrain: not in this set. I heard train. Say it again or spell it. Two left.');
 });
 
 test('recap reads every word, then the shorter of missed / got', () => {

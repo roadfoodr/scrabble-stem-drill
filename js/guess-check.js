@@ -58,6 +58,35 @@ export const spoken = {
   waitingForReady: () => 'Say ready when you want the next challenge.',
 };
 
+// One reply for several guesses in one breath:
+//   "Terrain and trainer. One left."  /  "Terrain and trainer. You got all three. The words are ..."
+// items: [{ kind: 'correct' | 'duplicate' | 'notInSet' | 'misheard', word }]
+// remaining: targets still to find; recap: recap text if the batch finished the challenge.
+export function batchText(items, remaining, recap = '') {
+  const of = (kind) => items.filter((i) => i.kind === kind);
+  const correct = of('correct').map((i) => i.word);
+  const dup = of('duplicate').map((i) => i.word);
+  const notInWords = of('notInSet').map((i) => i.word).filter(Boolean);
+  const notInBare = of('notInSet').some((i) => !i.word);
+  const misheard = of('misheard').map((i) => i.word);
+  const parts = [];
+  if (correct.length) parts.push(`${cap(list(correct))}.`);
+  if (dup.length) {
+    parts.push(correct.length
+      ? `Already had ${list(dup)}.`
+      : `${cap(list(dup))}: already got ${dup.length === 1 ? 'that one' : 'those'}.`);
+  }
+  if (notInWords.length) parts.push(`${cap(list(notInWords))}: not in this set.`);
+  else if (notInBare && !parts.length) parts.push('Not in this set.');
+  if (misheard.length) {
+    const it = misheard.length === 1 ? 'it' : 'them';
+    parts.push(`I heard ${list(misheard)}. Say ${it} again or spell ${it}.`);
+  }
+  if (recap) parts.push(recap);
+  else if (correct.length) parts.push(leftPhrase(remaining));
+  return parts.join(' ');
+}
+
 // Recap reads every valid word (the drill builds familiarity), then the shorter of
 // "you missed" / "you got", then asks for ready.
 export function recapText({ reason, allWords, foundWords, remainingWords }) {
