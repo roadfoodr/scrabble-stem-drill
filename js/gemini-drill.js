@@ -2,7 +2,7 @@ import { GeminiSession } from './gemini-session.js';
 import { AudioCapture } from './audio-capture.js';
 import { AudioPlayback } from './audio-playback.js';
 import { buildChallengePrompt } from './system-prompt.js';
-import { batchText, checkGuess, isRackAnagram, leftPhrase, normWord, recapText, say, spoken } from './guess-check.js';
+import { batchText, checkGuess, isRackAnagram, leftPhrase, normWord, recapText, say, soundsLikeEnding, spoken } from './guess-check.js';
 
 // Half-duplex: while Gemini's reply is queued or playing, plus this tail, the mic sends
 // silence instead of audio. On a car speaker Gemini otherwise hears itself, cuts itself
@@ -211,7 +211,10 @@ export class GeminiDrill {
     // word said right after a reply would look like an empty, echo-only turn.
     session.onBeforeToolCalls = async (calls) => {
       const isGuess = calls.some((c) => c.name === 'mark_word_found' || c.name === 'report_incorrect_guess');
-      if (!isGuess || !this._inEchoWindow() || this._userTextSinceReopen()) return;
+      // Ending a challenge is checked against the transcript whenever it happens.
+      const isEnd = calls.some((c) => c.name === 'end_challenge');
+      if (this._userTextSinceReopen()) return;
+      if (!isEnd && !(isGuess && this._inEchoWindow())) return;
       const t0 = performance.now();
       while (!this._userTextSinceReopen() && performance.now() - t0 < TRANSCRIPT_WAIT_MS) await sleep(50);
       if (performance.now() - t0 >= 100) this._log('guard', `waited ${Math.round(performance.now() - t0)} ms for the transcript`);
@@ -496,11 +499,19 @@ export class GeminiDrill {
 
   _handleEndChallenge(reason) {
     const normalized = String(reason || 'other').trim().toLowerCase() || 'other';
-    if (normalized === 'skip') {
-      return this._handleAdvanceToNextChallenge(true);
-    }
     if (this.state.awaitingAdvance) {
       return { status: 'ok', awaitingAdvance: true, spokenText: spoken.waitingForReady() };
+    }
+    // Ending (or skipping) loses the challenge, so it needs the user's own words to say so.
+    // Otherwise what they said is treated as a guess.
+    const said = this._userTextSinceReopen();
+    if (!soundsLikeEnding(said)) {
+      this._log('guard', `end_challenge (${normalized}) refused: transcript "${said}"`);
+      if (!said) return { status: 'not_ended', spokenText: "Sorry, I didn't catch that." };
+      return { ...this._handleIncorrectGuess(said), challengeEnded: false };
+    }
+    if (normalized === 'skip') {
+      return this._handleAdvanceToNextChallenge(true);
     }
     const spokenText = this._beginRecap(normalized);
     return { status: 'ok', reason: normalized, awaitingAdvance: true, spokenText };

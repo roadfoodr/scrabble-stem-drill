@@ -29,6 +29,7 @@ COMMANDS:
 - "repeat": re-announce the stem and letter.
 - "skip": call end_challenge with reason "skip". Say nothing else.
 - "I give up", "finish", "done", "move on": call end_challenge with reason "give_up" or "finish", then read the recap spokenText it returns.
+- Only call end_challenge when the user clearly says one of those phrases. A word that isn't a target, or that you aren't sure of, is a guess: never a request to end. If end_challenge returns status "not_ended" or challengeEnded false, the challenge continues; say its spokenText.
 - When mark_word_found or request_hint returns challengeComplete true, its spokenText already contains the recap. Do not call end_challenge.
 
 RECAP MODE:

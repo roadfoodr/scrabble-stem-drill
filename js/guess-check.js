@@ -28,6 +28,15 @@ export function checkGuess(word, heard, targets) {
   return { word: w, rejected: false };
 }
 
+// Words that mean "end (or skip) this challenge". Gemini once ended a challenge when the
+// user said "inertia", so the app checks the user's own words before ending one.
+const ENDING = /\b(GIVE UP|GIVING UP|I GIVE|FINISH|FINISHED|DONE|MOVE ON|NEXT|SKIP|END|ENOUGH|THATS ALL|THAT IS ALL|STOP|QUIT|PASS|NO MORE|IM OUT)\b/;
+
+export function soundsLikeEnding(text) {
+  const n = String(text || '').toUpperCase().replace(/['’]/g, '').replace(/[^A-Z]+/g, ' ').trim();
+  return ENDING.test(n);
+}
+
 // --- Spoken text. Words in lower case: upper-case obscure words get read as acronyms. ---
 
 export const say = (w) => String(w).toLowerCase();

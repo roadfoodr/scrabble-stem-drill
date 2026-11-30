@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { batchText, checkGuess, recapText, spoken } from '../js/guess-check.js';
+import { batchText, checkGuess, recapText, soundsLikeEnding, spoken } from '../js/guess-check.js';
 import { DATA } from '../js/data.js';
 
 const D = new Set(DATA.SATIRE.D);   // has STAIDER, not STAIRED
@@ -39,6 +39,15 @@ test('several guesses in one breath get one reply with one count', () => {
     'Terrain and trainer: already got those.');
   assert.equal(batchText([c('TERRAIN'), { kind: 'notInSet', word: 'RETRAIN' }, { kind: 'misheard', word: 'train' }], 2),
     'Terrain. Retrain: not in this set. I heard train. Say it again or spell it. Two left.');
+});
+
+test('a challenge only ends on the user\'s own give-up or skip words', () => {
+  for (const t of ['I give up', 'I give up.', "I'm done", 'finish', "that's all", 'move on', 'skip', 'next one', 'end challenge', 'skip this one']) {
+    assert.equal(soundsLikeEnding(t), true, t);
+  }
+  for (const t of ['inertia', 'nitrate', 'retained', 'intreat', 't a i n t e r', 'hint', '', 'tender', 'pending', 'pastor']) {
+    assert.equal(soundsLikeEnding(t), false, t);
+  }
 });
 
 test('recap reads every word, then the shorter of missed / got', () => {
