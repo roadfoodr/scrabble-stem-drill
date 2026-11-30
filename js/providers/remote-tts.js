@@ -18,11 +18,16 @@ export class RemoteTts {
     this._abort = null;
   }
 
-  async speak(text) {
+  // onStart fires just before the first audio is scheduled (the controller closes the mic
+  // gate then, not while the request is still in flight).
+  get supportsOnStart() { return true; }
+
+  async speak(text, { onStart } = {}) {
     const key = text.trim();
     const hit = this._cache.get(key);
     if (hit) {
       this._cache.delete(key); this._cache.set(key, hit);   // LRU bump
+      onStart?.();
       this._playback.enqueueInt16(hit, 24000);
       return this._playback.drained();
     }
@@ -60,6 +65,7 @@ export class RemoteTts {
         if (bytes.length % 2) { carry = bytes[bytes.length - 1]; bytes = bytes.subarray(0, bytes.length - 1); }
         if (!bytes.length) continue;
         const samples = new Int16Array(bytes.slice().buffer);
+        if (!parts.length) onStart?.();
         parts.push(samples);
         this._playback.enqueueInt16(samples, 24000);
       }

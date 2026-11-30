@@ -11,10 +11,13 @@ export class WebSpeechTts {
     }
   }
 
-  speak(text) {
+  get supportsOnStart() { return true; }
+
+  speak(text, { onStart } = {}) {
     if (typeof speechSynthesis === 'undefined' || !text) return Promise.resolve();
     return new Promise((resolve) => {
       const u = new SpeechSynthesisUtterance(text);
+      u.onstart = () => onStart?.();
       if (this._voice) u.voice = this._voice;
       u.rate = 1.0;
       // Some engines never fire onend for long text; resolve on a generous estimate too.

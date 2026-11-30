@@ -9,7 +9,7 @@ const DEFAULTS = {
   echoWindowMs: 2500,   // after the gate reopens, drop transcripts that repeat the end of our own speech
   idleMs: 4 * 60 * 1000,
   historyTurns: 3,
-  graceMs: 600,         // wait this long after a final for more speech before replying
+  graceMs: 900,         // wait this long after a final for more speech before replying (?grace=)
   maxHoldMs: 3000,      // once more speech has started, wait at most this long for its final
 };
 
@@ -202,10 +202,15 @@ export class DrillController {
     if (!text || !this._active) return;
     this._log('said', text);
     this._speaking++;
-    this.stt.pause();
+    // Close the mic gate when audio actually starts (echo can't begin earlier), so the player
+    // is still heard while the reply is being fetched. Providers without onStart: close now.
+    const tts = this.tts;
+    if (!tts.supportsOnStart) this.stt.pause();
     try {
-      await this.tts.speak(text);
+      await tts.speak(text, { onStart: () => this.stt.pause() });
+      this.stt.pause();   // in case onStart never fired (empty audio)
     } catch (err) {
+      this.stt.pause();
       await this._ttsFailed(err, text);
     }
     this._lastSpoken = { tokens: tokenize(normalize(text)), gateOpenedAt: Date.now() };

@@ -193,7 +193,11 @@ function releaseWakeLock() {
 async function startController() {
   holdWakeLock();
   const providers = createProviders(readConfig());
-  controller = new DrillController({ state: drillState, ...providers });
+  const q = new URLSearchParams(location.search);
+  const options = {};
+  const grace = Number(q.get('grace'));          // ms to wait for more speech before replying
+  if (grace >= 0 && grace <= 3000 && q.has('grace')) options.graceMs = grace;
+  controller = new DrillController({ state: drillState, ...providers, options });
   controller.onUi = applyUiUpdate;
   controller.onProviders = (info) => { providerInfo = info; renderProviderPill(); };
   controller.onIdle = () => { if (mode === 'running') pause('Paused after a few quiet minutes. Tap Resume to continue.'); };
