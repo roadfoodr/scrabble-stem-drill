@@ -65,6 +65,10 @@
     .heard {
       color: #f6d7a8;
     }
+    .heard.interim {
+      color: #8f96b8;
+      font-style: italic;
+    }
     .pill {
       display: inline-block;
       background: #111428;
@@ -76,7 +80,7 @@
       margin-right: 8px;
       margin-top: 6px;
     }
-    .conn-gemini { color: #5beb8a; border-color: #1f5b42; }
+    .conn-online { color: #5beb8a; border-color: #1f5b42; }
     .conn-offline { color: #ebc95b; border-color: #5b4e1f; }
     .small { font-size: 12px; color: #aab1d6; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
@@ -184,7 +188,7 @@
     </div>
 
     <div class="small" style="margin-top:12px;">
-      Best on iPhone: keep foregrounded, or "Add to Home Screen". Falls back to offline voice if Gemini is unavailable.
+      Best on iPhone: keep the app in front (the screen stays on while drilling). Ask questions any time, like "what does tagines mean?". Falls back to the browser's own voice if the speech service is unavailable.
     </div>
   </div>
 

@@ -1,0 +1,58 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { classify, matchGuesses, normalize } from '../js/utterance.js';
+import { DATA } from '../js/data.js';
+
+const G = new Set(DATA.TISANE.G);   // EASTING EATINGS GENISTA INGATES INGESTA SEATING TAGINES TEASING
+const L = new Set(DATA.TISANE.L);
+const none = new Set();
+const words = (text, targets = G, found = none) => matchGuesses(normalize(text), targets, found).matches.map((m) => m.word);
+
+test('exact words, several in one breath', () => {
+  assert.deepEqual(words('seating and teasing'), ['SEATING', 'TEASING']);
+  assert.deepEqual(words('Seating, teasing, tagines.'), ['SEATING', 'TEASING', 'TAGINES']);
+});
+
+test('spelled letters, with hyphens and letter names', () => {
+  assert.deepEqual(words('s e a t i n g'), ['SEATING']);
+  assert.deepEqual(words('S-E-A-T-I-N-G'), ['SEATING']);
+  assert.deepEqual(words('t a g i n e ess'), ['TAGINES']);
+});
+
+test('split recognitions are joined', () => {
+  assert.deepEqual(words('in gates'), ['INGATES']);
+  assert.deepEqual(words('nail set', L), ['NAILSET']);
+});
+
+test('repeat of a found word is a duplicate, never a different anagram', () => {
+  const found = new Set(['SEATING']);
+  const m = matchGuesses(normalize('seating'), G, found).matches;
+  assert.deepEqual(m.map((x) => [x.word, x.status]), [['SEATING', 'duplicate']]);
+});
+
+test('fuzzy needs a unique best match', () => {
+  assert.deepEqual(words('tagins'), ['TAGINES']);          // distance 1, unique
+  assert.deepEqual(words('eatines'), ['EATINGS']);         // bench: Nova-3 heard EATINGS as "eatines"
+  assert.deepEqual(words('sitting'), []);                  // not close to one target only
+});
+
+test('a word one edit from two anagrams is not credited', () => {
+  // EASTING vs EATINGS: "EATINS" is distance 1 from EATINGS and 2 from EASTING... check a true tie:
+  const T = new Set(['RETAINS', 'RETINAS']);
+  assert.deepEqual(words('retains', T), ['RETAINS']);
+  assert.deepEqual(words('retanis', T), []);               // distance 2 from both -> ambiguous
+});
+
+test('classify routes commands, questions, misses and noise', () => {
+  const ctx = { targets: G, found: none };
+  assert.equal(classify('hint', ctx).command, 'hint');
+  assert.equal(classify('give me a hint', ctx).command, 'hint');
+  assert.equal(classify('skip', ctx).command, 'skip');
+  assert.equal(classify('I give up', ctx).command, 'giveUp');
+  assert.equal(classify('what does tagines mean', ctx).type, 'chat');
+  assert.equal(classify('is genista a plant', ctx).type, 'chat');
+  assert.equal(classify('routines', ctx).type, 'miss');
+  assert.equal(classify('um okay', ctx).type, 'noise');
+  assert.equal(classify('p a t i', ctx).type, 'noise');     // partial spelling is not a chat turn
+  assert.equal(classify('seating', ctx).type, 'guesses');
+});

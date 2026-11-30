@@ -1,4 +1,4 @@
-function levenshtein(a, b) {
+export function levenshtein(a, b) {
   const m = a.length, n = b.length;
   const dp = Array.from({ length: m + 1 }, () => new Array(n + 1));
   for (let i = 0; i <= m; i++) dp[i][0] = i;

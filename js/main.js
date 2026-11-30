@@ -1,21 +1,16 @@
 import { DrillState } from './state.js';
-import { GeminiDrill } from './gemini-drill.js';
-import { OfflineFallback } from './offline-fallback.js';
+import { DrillController } from './drill-controller.js';
+import { createProviders, readConfig } from './providers/index.js';
+import { unlockAudio } from './audio-context.js';
 
 const $ = (id) => document.getElementById(id);
-const query = new URLSearchParams(location.search);
 
 // --- State ---
 let drillState = null;
-let geminiDrill = null;
-let offline = null;
+let controller = null;
 let snapshot = null;
-let mode = 'idle'; // 'idle' | 'gemini' | 'offline' | 'paused'
-
-// --- Worker URL ---
-const WORKER_URL =
-  query.get('ws') ||
-  `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`;
+let mode = 'idle'; // 'idle' | 'running' | 'paused'
+let providerInfo = null;
 
 // --- UI helpers ---
 function setMode(m) {
@@ -35,7 +30,7 @@ function updateUI() {
       btnPrimary.className = 'good';
       btnHint.disabled = true;
       btnSkip.disabled = true;
-      $('connPill').textContent = 'Mode: --';
+      $('connPill').textContent = 'Voice: --';
       $('connPill').className = 'pill';
       $('prompt').textContent = 'Tap Start';
       showStatus('');
@@ -43,41 +38,41 @@ function updateUI() {
       $('progressPill').textContent = '--';
       renderFoundWords();
       break;
-    case 'gemini':
+    case 'running':
       btnPrimary.textContent = 'Pause';
       btnPrimary.className = 'danger';
       btnHint.disabled = recapPending;
-      btnSkip.disabled = recapPending;
-      $('connPill').textContent = 'Mode: Gemini';
-      $('connPill').className = 'pill conn-gemini';
-      break;
-    case 'offline':
-      btnPrimary.textContent = 'Pause';
-      btnPrimary.className = 'danger';
-      btnHint.disabled = recapPending;
-      btnSkip.disabled = recapPending;
-      $('connPill').textContent = 'Mode: Offline';
-      $('connPill').className = 'pill conn-offline';
+      btnSkip.disabled = false;
+      renderProviderPill();
       break;
     case 'paused':
       btnPrimary.textContent = 'Resume';
       btnPrimary.className = 'good';
       btnHint.disabled = true;
       btnSkip.disabled = true;
-      $('connPill').textContent = 'Mode: Paused';
+      $('connPill').textContent = 'Paused';
       $('connPill').className = 'pill';
       break;
   }
+}
+
+function renderProviderPill() {
+  const pill = $('connPill');
+  if (!providerInfo) { pill.textContent = 'Voice: starting'; pill.className = 'pill'; return; }
+  const { stt, tts, chat, degraded } = providerInfo;
+  pill.textContent = `${stt} · ${tts}${chat && chat !== 'none' ? ` · ${chat}` : ''}`;
+  pill.className = degraded ? 'pill conn-offline' : 'pill conn-online';
 }
 
 function showStatus(text = '') {
   $('status').textContent = text;
 }
 
-function showHeardGuess(text = '') {
-  const heardGuess = $('heardGuess');
-  heardGuess.textContent = text ? `Heard: ${text}` : '';
-  heardGuess.hidden = !text;
+function showHeardGuess(text = '', interim = false) {
+  const el = $('heardGuess');
+  el.textContent = text ? `Heard: ${text}` : '';
+  el.classList.toggle('interim', !!interim);
+  el.hidden = !text;
 }
 
 function clearHeardGuess() {
@@ -86,7 +81,6 @@ function clearHeardGuess() {
 
 function renderWordList(container, words, emptyText, itemClass = '') {
   container.textContent = '';
-
   if (!words.length) {
     const empty = document.createElement('div');
     empty.className = 'found-empty';
@@ -94,7 +88,6 @@ function renderWordList(container, words, emptyText, itemClass = '') {
     container.appendChild(empty);
     return;
   }
-
   for (const word of words) {
     const item = document.createElement('div');
     item.className = itemClass ? `found-word ${itemClass}` : 'found-word';
@@ -107,7 +100,6 @@ function renderFoundWords() {
   const container = $('foundWords');
   const words = drillState?.current ? drillState.completedWords : [];
 
-  // Clear and show empty state when there are no words
   if (!words.length) {
     container.innerHTML = '';
     const empty = document.createElement('div');
@@ -117,30 +109,23 @@ function renderFoundWords() {
     return;
   }
 
-  // Remove empty-state placeholder if present
   const emptyEl = container.querySelector('.found-empty');
   if (emptyEl) container.removeChild(emptyEl);
 
-  // Build a set of words already rendered
-  const rendered = new Set(
-    [...container.querySelectorAll('.found-word')].map(el => el.textContent)
-  );
-
-  // Append only new words, with entrance animation
+  const rendered = new Set([...container.querySelectorAll('.found-word')].map((el) => el.textContent));
   for (const word of words) {
     if (!rendered.has(word)) {
       const item = document.createElement('div');
       item.className = 'found-word found-word-new';
       item.textContent = word;
       container.appendChild(item);
-      // Remove animation class after it completes so styles settle cleanly
       item.addEventListener('animationend', () => item.classList.remove('found-word-new'), { once: true });
     }
   }
 
-  // If the full list was reset (e.g. new round started), re-render from scratch
-  const renderedCount = container.querySelectorAll('.found-word').length;
-  if (renderedCount > words.length) {
+  // The list was reset (new challenge): re-render from scratch.
+  const nodes = [...container.querySelectorAll('.found-word')];
+  if (nodes.length > words.length || nodes.some((n) => !words.includes(n.textContent))) {
     container.innerHTML = '';
     for (const word of words) {
       const item = document.createElement('div');
@@ -159,51 +144,11 @@ function renderRecap() {
     foundWordsPanel.hidden = false;
     return;
   }
-
   const recap = drillState.getRecap();
   recapPanel.hidden = false;
   foundWordsPanel.hidden = true;
-  renderWordList(
-    $('recapFoundWords'),
-    recap?.foundWords || [],
-    'No correct words found.',
-    'found-word-good'
-  );
-  renderWordList(
-    $('recapMissedWords'),
-    recap?.remainingWords || [],
-    'No missed words.',
-    'found-word-missed'
-  );
-}
-
-function refreshDrillUi() {
-  updateUI();
-  showProgress();
-  renderFoundWords();
-  renderRecap();
-}
-
-function applyGeminiUiUpdate(update) {
-  if (!update) {
-    refreshDrillUi();
-    return;
-  }
-
-  if (update.clearHeard) {
-    clearHeardGuess();
-  }
-
-  if (update.statusText !== undefined) {
-    clearHeardGuess();
-    showStatus(update.statusText);
-  }
-
-  if (update.heardText !== undefined) {
-    showHeardGuess(update.heardText);
-  }
-
-  refreshDrillUi();
+  renderWordList($('recapFoundWords'), recap?.foundWords || [], 'No correct words found.', 'found-word-good');
+  renderWordList($('recapMissedWords'), recap?.remainingWords || [], 'No missed words.', 'found-word-missed');
 }
 
 function showProgress() {
@@ -215,138 +160,95 @@ function showProgress() {
   }
 }
 
-// --- Gemini mode ---
-async function startGemini() {
+function refreshDrillUi() {
+  updateUI();
+  showProgress();
+  renderFoundWords();
+  renderRecap();
+}
+
+function applyUiUpdate(update = {}) {
+  if (update.clearHeard) clearHeardGuess();
+  if (update.statusText !== undefined) showStatus(update.statusText);
+  if (update.heardText !== undefined) showHeardGuess(update.heardText, update.interim);
+  refreshDrillUi();
+}
+
+// --- Screen wake lock (keeps the phone from locking mid-drill, where it would auto-pause) ---
+let wakeLock = null;
+async function holdWakeLock() {
+  try {
+    if ('wakeLock' in navigator && !wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    }
+  } catch {}
+}
+function releaseWakeLock() {
+  try { wakeLock?.release(); } catch {}
+  wakeLock = null;
+}
+
+// --- Drill lifecycle ---
+async function startController() {
+  holdWakeLock();
+  const providers = createProviders(readConfig());
+  controller = new DrillController({ state: drillState, ...providers });
+  controller.onUi = applyUiUpdate;
+  controller.onProviders = (info) => { providerInfo = info; renderProviderPill(); };
+  controller.onIdle = () => { if (mode === 'running') pause('Paused after a few quiet minutes. Tap Resume to continue.'); };
+  window.__drill = controller;  // debugging hook
+  setMode('running');
+  refreshDrillUi();
+  await controller.start();
+}
+
+async function start() {
   drillState = new DrillState();
   drillState.buildQueue();
   drillState.loadPrompt(0);
-
-  geminiDrill = new GeminiDrill(drillState, WORKER_URL);
-  geminiDrill.onUiUpdate = applyGeminiUiUpdate;
-  geminiDrill.onFallbackToOffline = () => {
-    clearHeardGuess();
-    showStatus('Gemini disconnected. Switching to offline mode.');
-    cleanupGemini();
-    startOffline();
-  };
-
-  showStatus('Initializing…');
-  $('prompt').textContent = drillState.promptText;
-
-  try {
-    await geminiDrill.start();
-    setMode('gemini');
-    refreshDrillUi();
-  } catch {
-    cleanupGemini();
-    startOffline();
-  }
+  showStatus('Starting…');
+  await startController();
 }
 
-function cleanupGemini() {
-  geminiDrill?.stop();
-  geminiDrill = null;
-}
-
-// --- Offline mode ---
-function startOffline() {
-  if (!drillState) {
-    drillState = new DrillState();
-    drillState.buildQueue();
-    drillState.loadPrompt(0);
-  }
-
-  offline = new OfflineFallback(drillState);
-  offline.onStatusUpdate = (text) => {
-    clearHeardGuess();
-    showStatus(text);
-    refreshDrillUi();
-  };
-
-  setMode('offline');
-  refreshDrillUi();
-  offline.start();
-}
-
-function cleanupOffline() {
-  offline?.stop();
-  offline = null;
-}
-
-// --- Pause / Resume ---
-function pause() {
+function pause(message = 'Paused. Tap Resume to continue.') {
   snapshot = drillState?.serialize() || null;
-  if (mode === 'gemini') {
-    cleanupGemini();
-  } else if (mode === 'offline') {
-    cleanupOffline();
-  }
+  controller?.stop();
+  controller = null;
+  releaseWakeLock();
   setMode('paused');
   clearHeardGuess();
-  showStatus('Paused. Tap Resume to continue.');
+  showStatus(message);
 }
 
 async function resume() {
-  if (snapshot && !drillState) {
-    drillState = new DrillState();
-  }
   if (snapshot) {
+    if (!drillState) drillState = new DrillState();
     drillState.restore(snapshot);
   }
-  refreshDrillUi();
-
-  geminiDrill = new GeminiDrill(drillState, WORKER_URL);
-  geminiDrill.onUiUpdate = applyGeminiUiUpdate;
-  geminiDrill.onFallbackToOffline = () => {
-    clearHeardGuess();
-    showStatus('Disconnected. Switching to offline.');
-    cleanupGemini();
-    startOffline();
-  };
-
-  try {
-    await geminiDrill.start();
-    setMode('gemini');
-  } catch {
-    cleanupGemini();
-    startOffline();
-  }
+  clearHeardGuess();
+  showStatus('');
+  await startController();
 }
 
 // --- Button handlers ---
-$('btnPrimary').addEventListener('click', async () => {
+$('btnPrimary').addEventListener('click', () => {
+  // Audio must be unlocked synchronously inside the tap (iOS).
+  unlockAudio();
+  try { if (typeof speechSynthesis !== 'undefined') speechSynthesis.speak(new SpeechSynthesisUtterance('')); } catch {}
   switch (mode) {
-    case 'idle':
-      clearHeardGuess();
-      showStatus('Connecting...');
-      await startGemini();
-      break;
-    case 'gemini':
-    case 'offline':
-      pause();
-      break;
-    case 'paused':
-      clearHeardGuess();
-      showStatus('Reconnecting...');
-      await resume();
-      break;
+    case 'idle': start(); break;
+    case 'running': pause(); break;
+    case 'paused': resume(); break;
   }
 });
 
-$('btnHint').addEventListener('click', () => {
-  if (mode === 'gemini') {
-    geminiDrill?.doHint();
-  } else if (mode === 'offline') {
-    offline?._doHint();
-  }
-});
+$('btnHint').addEventListener('click', () => { if (mode === 'running') controller?.hint(); });
+$('btnSkip').addEventListener('click', () => { if (mode === 'running') controller?.skip(); });
 
-$('btnSkip').addEventListener('click', () => {
-  if (mode === 'gemini') {
-    geminiDrill?.doSkip();
-  } else if (mode === 'offline') {
-    offline?.doSkip();
-  }
+// Stop streaming when nobody can be speaking to the app (screen locked / tab hidden).
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && mode === 'running') pause('Paused while the screen was off. Tap Resume to continue.');
 });
 
 // --- Init ---

@@ -1,0 +1,148 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DrillController } from '../js/drill-controller.js';
+import { DrillState } from '../js/state.js';
+
+class FakeStt {
+  constructor() { this.label = 'fake'; this.paused = false; this.keyterms = null; }
+  async start({ keyterms }) { this.keyterms = keyterms; }
+  setKeyterms(k) { this.keyterms = k; }
+  pause() { this.paused = true; }
+  resume() { this.paused = false; }
+  stop() {}
+  say(text) { this.onTranscript({ text, isFinal: true }); }
+}
+
+class FakeTts {
+  constructor() { this.label = 'fake'; this.spoken = []; }
+  async speak(t) { this.spoken.push(t); }
+  cancel() {}
+}
+
+class FakeChat {
+  constructor() { this.label = 'fake'; this.calls = []; }
+  async reply(args) { this.calls.push(args); args.onSentence('A slow-cooked stew.'); return 'A slow-cooked stew.'; }
+}
+
+function setup({ chat = new FakeChat() } = {}) {
+  const state = new DrillState();
+  state.queue = [{ stem: 'TISANE', letter: 'G' }, { stem: 'TISANE', letter: 'E' }];
+  state.loadPrompt(0);
+  const stt = new FakeStt(), tts = new FakeTts();
+  const c = new DrillController({ state, stt, tts, chat, options: { tailMs: 0, echoWindowMs: 0, idleMs: 60000 } });
+  return { state, stt, tts, chat, c };
+}
+
+const settle = (c) => c._chain.then(() => c._chain);
+
+test('announces the challenge, credits words, confirms with the count', async () => {
+  const { stt, tts, c, state } = setup();
+  await c.start();
+  assert.equal(tts.spoken[0], 'Tisane plus G. Tell me all the bingos.');
+  assert.ok(stt.keyterms.includes('SEATING') && stt.keyterms.includes('ready'));
+  assert.equal(stt.paused, false, 'gate reopens after speaking');
+  stt.say('seating and teasing');
+  await settle(c);
+  assert.equal(state.foundCount, 2);
+  assert.equal(tts.spoken.at(-1), 'Seating and teasing. Six left.');
+  stt.say('seating');
+  await settle(c);
+  assert.equal(tts.spoken.at(-1), 'Seating: already got that one.');
+  c.stop();
+});
+
+test('give up -> recap reads every word -> ready advances', async () => {
+  const { stt, tts, c, state } = setup();
+  await c.start();
+  stt.say('easting');
+  await settle(c);
+  stt.say('I give up');
+  await settle(c);
+  assert.ok(state.awaitingAdvance);
+  const recap = tts.spoken.at(-1);
+  for (const w of state.allWords) assert.ok(recap.includes(w.toLowerCase()), `recap mentions ${w}`);
+  assert.match(recap, /You found one of eight\./);
+  assert.match(recap, /Say ready when you are\.$/);
+  stt.say('teasing');          // not honored during recap
+  await settle(c);
+  assert.ok(state.awaitingAdvance);
+  stt.say('ready');
+  await settle(c);
+  assert.equal(state.current.letter, 'E');
+  assert.equal(tts.spoken.at(-1), 'Tisane plus E. Tell me all the bingos.');
+  assert.ok(stt.keyterms.includes('ETESIAN'));
+  c.stop();
+});
+
+test('finding the last word ends the challenge with a recap', async () => {
+  const { stt, tts, c, state } = setup();
+  state.queue = [{ stem: 'TISANE', letter: 'E' }];
+  state.loadPrompt(0);
+  await c.start();
+  stt.say('etesian');
+  await settle(c);
+  assert.ok(state.awaitingAdvance);
+  assert.match(tts.spoken.at(-1), /^You got it\. The word is etesian\./);
+  c.stop();
+});
+
+test('hints escalate and the reveal counts as missed', async () => {
+  const { tts, c, state } = setup();
+  await c.start();
+  await c.hint();
+  assert.match(tts.spoken.at(-1), /^One starts with [A-Z] [A-Z]\.$/);
+  await c.hint();
+  assert.match(tts.spoken.at(-1), /blank/);
+  await c.hint();
+  assert.match(tts.spoken.at(-1), /^The word is [a-z]+: /);
+  assert.equal(state.foundWords.length, 0, 'revealed word is not credited as found');
+  assert.equal(state.completedWords.length, 1);
+  c.stop();
+});
+
+test('questions go to chat without unfound words; skip advances', async () => {
+  const { stt, tts, c, chat, state } = setup();
+  await c.start();
+  stt.say('what does tagines mean');
+  await settle(c);
+  assert.equal(chat.calls.length, 1);
+  const ctx = chat.calls[0].context;
+  assert.equal(ctx.allWords, null, 'remaining words are withheld outside the recap');
+  assert.equal(ctx.remainingCount, 8);
+  assert.equal(tts.spoken.at(-1), 'A slow-cooked stew.');
+  assert.equal(state.foundCount, 0, 'chat never changes state');
+  stt.say('skip');
+  await settle(c);
+  assert.equal(state.current.letter, 'E');
+  assert.equal(tts.spoken.at(-1), 'Skipping. Tisane plus E. Tell me all the bingos.');
+  c.stop();
+});
+
+test('echo of our own speech tail is dropped; a real reply is kept', async () => {
+  const { stt, tts, c, state } = setup();
+  c.opt.echoWindowMs = 5000;
+  await c.start();
+  const before = tts.spoken.length;
+  stt.say('the bingos');      // tail of "Tell me all the bingos."
+  await settle(c);
+  assert.equal(tts.spoken.length, before, 'echo dropped silently');
+  stt.say('seating');
+  await settle(c);
+  assert.equal(state.foundCount, 1);
+  c.stop();
+});
+
+test('TTS failure falls back to the backup provider and keeps progress', async () => {
+  const { stt, c, state } = setup();
+  const backup = new FakeTts();
+  backup.isFallback = true;
+  c.tts = { label: 'broken', speak: async () => { throw new Error('down'); }, cancel() {} };
+  c._fallbackTts = () => backup;
+  await c.start();
+  assert.equal(backup.spoken[0], 'Tisane plus G. Tell me all the bingos.');
+  stt.say('seating');
+  await settle(c);
+  assert.equal(state.foundCount, 1);
+  assert.equal(backup.spoken.at(-1), 'Seating. Seven left.');
+  c.stop();
+});

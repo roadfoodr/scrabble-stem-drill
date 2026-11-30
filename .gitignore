@@ -90,3 +90,8 @@ Desktop.ini
 # macOS
 .DS_Store
 ._*
+
+### Local tooling ###
+
+.wrangler/
+node_modules/

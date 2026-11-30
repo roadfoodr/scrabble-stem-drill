@@ -1,0 +1,189 @@
+// Pure transcript parsing: commands, guesses, and routing. No DOM, no window,
+// so Node tests can drive it directly.
+import { levenshtein } from './fuzzy-match.js';
+
+// Upper-case letters and single spaces. Hyphens and commas split ("s-e-a-t" -> "S E A T"),
+// apostrophes join ("let's" -> "LETS").
+export function normalize(text) {
+  return String(text || '')
+    .toUpperCase()
+    .replace(/['’]/g, '')
+    .replace(/[^A-Z]+/g, ' ')
+    .trim();
+}
+
+export function tokenize(norm) {
+  return norm ? norm.split(' ') : [];
+}
+
+// Letter names a recognizer may write when someone spells a word aloud.
+// Only used inside a run of spelled letters, never on their own.
+const LETTER_NAMES = {
+  AY: 'A', BEE: 'B', SEE: 'C', SEA: 'C', DEE: 'D', EE: 'E', EF: 'F', EFF: 'F', GEE: 'G',
+  AITCH: 'H', EYE: 'I', JAY: 'J', KAY: 'K', EL: 'L', ELL: 'L', EM: 'M', EN: 'N', OH: 'O',
+  PEE: 'P', CUE: 'Q', QUEUE: 'Q', AR: 'R', ARE: 'R', ES: 'S', ESS: 'S', TEE: 'T', TEA: 'T',
+  YOU: 'U', VEE: 'V', EX: 'X', WHY: 'Y', ZEE: 'Z', ZED: 'Z',
+};
+
+const COMMAND_PATTERNS = {
+  hint: /\b(HINT|CLUE)\b/,
+  skip: /\bSKIP\b/,
+  repeat: /\b(REPEAT|SAY (THAT|IT) AGAIN|WHAT WAS THE (STEM|PROMPT|CHALLENGE))\b/,
+  giveUp: /\b(I GIVE UP|GIVE UP|FINISH|FINISHED|DONE|MOVE ON|END CHALLENGE|END THIS CHALLENGE|THATS ALL|THAT IS ALL)\b/,
+};
+
+const NOT_READY = /\b(NOT READY|NOT YET|WAIT|HOLD ON|STOP)\b/;
+const READY = /\b(READY|CONTINUE|NEXT|YES|YEAH|YEP|OK|OKAY|ALRIGHT|SURE|GO|PROCEED|MOVE ON|KEEP GOING|LETS GO|GO AHEAD)\b/;
+
+export function isAdvanceConfirmation(norm) {
+  if (!norm || NOT_READY.test(norm)) return false;
+  return READY.test(norm);
+}
+
+// Returns 'hint' | 'skip' | 'repeat' | 'giveUp' | null. Only short utterances or ones
+// that start with the command count, so "should I skip this one?" style questions
+// still route to chat when long.
+export function detectCommand(norm) {
+  const toks = tokenize(norm);
+  if (!toks.length) return null;
+  for (const [cmd, re] of Object.entries(COMMAND_PATTERNS)) {
+    if (re.test(norm) && toks.length <= 6) return cmd;
+  }
+  return null;
+}
+
+const QUESTION_START = /^(WHAT|WHATS|WHY|HOW|WHO|WHEN|WHERE|WHICH|IS|ISNT|ARE|DOES|DO|DID|CAN|COULD|WOULD|SHOULD|TELL|EXPLAIN|DEFINE|GIVE ME|HOW MANY)\b/;
+
+export function looksLikeQuestion(norm) {
+  return QUESTION_START.test(norm);
+}
+
+// Words that are never guesses even if they are long enough to look like one.
+const COMMON = new Set(`ABOUT AFTER AGAIN ALRIGHT ALSO ANOTHER ANSWER BECAUSE BEFORE BINGO BINGOS BLANK COULD
+DOES DOESNT EXPLAIN GUESS HELLO LETTER LETTERS MAYBE MEANING MEANS NEVER OKAY OTHER OTHERS PLEASE
+REALLY RIGHT SORRY START STARTS STILL THANK THANKS THEIR THERE THESE THING THINK THOSE THREE WAIT
+WHERE WHICH WHILE WORDS WOULD WRONG ACTUALLY ANYTHING SOMETHING SECOND REMAINING LEFT`.split(/\s+/));
+
+function expandLetterRun(tokens, i) {
+  // A run of single letters, allowing letter names ("ESS", "TEE") once the run has started
+  // or when the next token is a single letter.
+  const letters = [];
+  let j = i;
+  while (j < tokens.length) {
+    const t = tokens[j];
+    if (t.length === 1) { letters.push(t); j++; continue; }
+    const name = LETTER_NAMES[t];
+    const nextIsLetter = tokens[j + 1]?.length === 1;
+    if (name && (letters.length > 0 || nextIsLetter)) { letters.push(name); j++; continue; }
+    break;
+  }
+  return { word: letters.join(''), next: j };
+}
+
+// Unique-best fuzzy match. Targets within a challenge are anagrams, often within
+// edit distance 2 of each other, so a match must beat every other target.
+function fuzzy(fragment, targets) {
+  if (fragment.length < 5) return null;
+  let best = null, bestD = Infinity, secondD = Infinity;
+  for (const w of targets) {
+    const d = levenshtein(fragment, w);
+    if (d < bestD) { secondD = bestD; bestD = d; best = w; }
+    else if (d < secondD) secondD = d;
+  }
+  const maxD = fragment.length >= 6 ? 2 : 1;
+  if (bestD > maxD) return null;
+  if (secondD - bestD < 1) return null;           // tie: ambiguous anagram
+  if (bestD === 2 && secondD - bestD < 2) return null; // distance 2 needs a clear margin
+  return best;
+}
+
+// Parse a transcript into guesses against the current challenge.
+//   targets: iterable of upper-case target words (all of them, found or not)
+//   found:   Set of words already found
+// Returns { matches: [{ word, heard, status: 'correct'|'duplicate', how }], unmatched: [string] }
+export function matchGuesses(norm, targets, found) {
+  const targetList = Array.from(targets);
+  const targetSet = new Set(targetList);
+  const toks = tokenize(norm);
+  const matches = [];
+  const unmatched = [];
+  const seen = new Set();
+
+  const record = (word, heard, how) => {
+    if (seen.has(word)) return;
+    seen.add(word);
+    matches.push({ word, heard, how, status: found.has(word) ? 'duplicate' : 'correct' });
+  };
+
+  let i = 0;
+  while (i < toks.length) {
+    const t = toks[i];
+    if (t === 'AND' || t === 'PLUS' || t === 'THEN' || t === 'ALSO') { i++; continue; }
+
+    // Exact match on 2-3 joined tokens ("in gates" -> INGATES).
+    let joined = false;
+    for (const w of [3, 2]) {
+      if (i + w > toks.length) continue;
+      const cand = toks.slice(i, i + w).join('');
+      if (targetSet.has(cand)) { record(cand, toks.slice(i, i + w).join(' '), 'joined'); i += w; joined = true; break; }
+    }
+    if (joined) continue;
+
+    // Spelled letters ("S E A T I N G").
+    const run = expandLetterRun(toks, i);
+    if (run.word.length >= 2) {
+      i = run.next;
+      if (targetSet.has(run.word)) { record(run.word, run.word, 'spelled'); continue; }
+      const f = run.word.length >= 6 ? fuzzy(run.word, targetList) : null;
+      if (f) { record(f, run.word, 'spelled-fuzzy'); continue; }
+      if (run.word.length >= 5) unmatched.push(run.word);
+      continue;
+    }
+
+    if (targetSet.has(t)) { record(t, t, 'exact'); i++; continue; }
+    if (COMMON.has(t)) { i++; continue; }
+
+    const f1 = fuzzy(t, targetList);
+    if (f1) { record(f1, t, 'fuzzy'); i++; continue; }
+
+    // Fuzzy on two joined tokens ("in gate" -> INGATES, "a nestry" -> ANESTRI), unless the
+    // next token is a target on its own ("stain in stainer").
+    if (i + 1 < toks.length && !targetSet.has(toks[i + 1])) {
+      const pair = t + toks[i + 1];
+      if (pair.length >= 6 && pair.length <= 9) {
+        const f2 = fuzzy(pair, targetList);
+        if (f2) { record(f2, `${t} ${toks[i + 1]}`, 'fuzzy-joined'); i += 2; continue; }
+      }
+    }
+
+    if (t.length >= 5) unmatched.push(t);
+    i++;
+  }
+  return { matches, unmatched };
+}
+
+// Decide what an utterance is. Returns one of:
+//   { type: 'empty' }
+//   { type: 'command', command }
+//   { type: 'guesses', matches, unmatched }
+//   { type: 'miss', unmatched }        short utterance with a word-like token that isn't in the set
+//   { type: 'chat' }                   a question or remark for the side channel
+//   { type: 'noise' }                  nothing actionable ("um", "okay")
+export function classify(text, { targets, found }) {
+  const norm = normalize(text);
+  const toks = tokenize(norm);
+  if (!toks.length) return { type: 'empty', norm };
+
+  const command = detectCommand(norm);
+  const question = looksLikeQuestion(norm);
+  if (command && !(question && toks.length > 4 && command !== 'hint')) return { type: 'command', command, norm };
+
+  const { matches, unmatched } = matchGuesses(norm, targets, found);
+  if (matches.length && !(question && toks.length > 3)) return { type: 'guesses', matches, unmatched, norm };
+
+  // Spelled letters don't make an utterance conversational: count word tokens only.
+  const wordToks = toks.filter((t) => t.length >= 2 && !LETTER_NAMES[t]).length;
+  if (question || wordToks >= 4) return { type: 'chat', norm };
+  if (unmatched.length) return { type: 'miss', unmatched, norm };
+  return { type: 'noise', norm };
+}
