@@ -12,6 +12,7 @@ export class DeepgramStt {
     this.label = model === 'nova3' ? 'Deepgram Nova-3' : 'Deepgram Flux';
     this._url = url || `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/stt`;
     this.onTranscript = null;
+    this.onSpeechStart = null;   // () => void, as soon as the player starts talking
     this.onError = null;
     this._ws = null;
     this._capture = null;
@@ -66,7 +67,10 @@ export class DeepgramStt {
   _onMessage(data) {
     let m;
     try { m = JSON.parse(typeof data === 'string' ? data : new TextDecoder().decode(data)); } catch { return; }
-    if (m.type === 'TurnInfo') {
+    if (m.type === 'SpeechStarted') {
+      this.onSpeechStart?.();
+    } else if (m.type === 'TurnInfo') {
+      if (m.event === 'StartOfTurn') this.onSpeechStart?.();
       const text = (m.transcript || '').trim();
       if (m.event === 'EndOfTurn') { if (text) this.onTranscript?.({ text, isFinal: true }); }
       else if (text) this.onTranscript?.({ text, isFinal: false });

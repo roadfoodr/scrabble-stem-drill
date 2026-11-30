@@ -29,7 +29,7 @@ function setup({ chat = new FakeChat() } = {}) {
   state.queue = [{ stem: 'TISANE', letter: 'G' }, { stem: 'TISANE', letter: 'E' }];
   state.loadPrompt(0);
   const stt = new FakeStt(), tts = new FakeTts();
-  const c = new DrillController({ state, stt, tts, chat, options: { tailMs: 0, echoWindowMs: 0, idleMs: 60000 } });
+  const c = new DrillController({ state, stt, tts, chat, options: { tailMs: 0, echoWindowMs: 0, idleMs: 60000, graceMs: 0 } });
   return { state, stt, tts, chat, c };
 }
 
@@ -82,7 +82,7 @@ test('finding the last word ends the challenge with a recap', async () => {
   stt.say('etesian');
   await settle(c);
   assert.ok(state.awaitingAdvance);
-  assert.match(tts.spoken.at(-1), /^You got it\. The word is etesian\./);
+  assert.equal(tts.spoken.at(-1), 'Etesian. You got it. The word is etesian. Say ready when you are.');
   c.stop();
 });
 
@@ -144,5 +144,38 @@ test('TTS failure falls back to the backup provider and keeps progress', async (
   await settle(c);
   assert.equal(state.foundCount, 1);
   assert.equal(backup.spoken.at(-1), 'Seating. Seven left.');
+  c.stop();
+});
+
+test('a pause between words holds the reply and answers both together', async () => {
+  const { stt, tts, c, state } = setup();
+  c.opt.graceMs = 40;
+  c.opt.maxHoldMs = 1000;
+  await c.start();
+  const n = tts.spoken.length;
+  stt.say('seating');
+  await new Promise((r) => setTimeout(r, 20));
+  stt.onSpeechStart();                          // player starts the next word within the grace
+  await new Promise((r) => setTimeout(r, 120)); // longer than the grace: still holding
+  assert.equal(tts.spoken.length, n, 'no reply while the player is still talking');
+  stt.say('teasing');
+  await new Promise((r) => setTimeout(r, 80));
+  await settle(c);
+  assert.equal(state.foundCount, 2);
+  assert.equal(tts.spoken.at(-1), 'Seating and teasing. Six left.');
+  assert.equal(tts.spoken.length, n + 1, 'one combined reply');
+  c.stop();
+});
+
+test('a command after a guess is still obeyed, in order', async () => {
+  const { stt, tts, c, state } = setup();
+  c.opt.graceMs = 30;
+  await c.start();
+  stt.say('seating');
+  stt.say('hint');
+  await new Promise((r) => setTimeout(r, 80));
+  await settle(c);
+  assert.equal(state.foundCount, 1);
+  assert.match(tts.spoken.at(-1), /^One starts with/);
   c.stop();
 });

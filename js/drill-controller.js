@@ -9,6 +9,8 @@ const DEFAULTS = {
   echoWindowMs: 2500,   // after the gate reopens, drop transcripts that repeat the end of our own speech
   idleMs: 4 * 60 * 1000,
   historyTurns: 3,
+  graceMs: 600,         // wait this long after a final for more speech before replying
+  maxHoldMs: 3000,      // once more speech has started, wait at most this long for its final
 };
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -36,6 +38,8 @@ export class DrillController {
     this._degraded = false;
     this.log = [];
     this.onLog = null;        // (entries) => void
+    this._pending = [];
+    this._flushTimer = null;
   }
 
   // ---------- lifecycle ----------
@@ -66,6 +70,8 @@ export class DrillController {
   stop() {
     this._active = false;
     clearTimeout(this._idleTimer);
+    clearTimeout(this._flushTimer);
+    this._pending = [];
     try { this.tts.cancel(); } catch {}
     try { this.stt.stop(); } catch {}
   }
@@ -81,15 +87,57 @@ export class DrillController {
       if (!this._active) return;
       if (!isFinal) {
         if (text && !this._speaking) this._ui({ heardText: text, interim: true });
+        if (text) this._userStillTalking();
         return;
       }
       const echo = this._isEcho(text);
       this._log(echo ? 'echo-dropped' : 'heard', text);
       if (echo) return;
       this._resetIdle();
-      this._enqueue(() => this._handle(text));
+      this._collect(text);
     };
+    stt.onSpeechStart = () => { if (this._active) this._userStillTalking(); };
     stt.onError = (err) => { if (this._active) this._enqueue(() => this._sttFailed(err)); };
+  }
+
+  // ---------- reply debounce ----------
+  // There is no barge-in: once a reply starts, the mic is gated. So after a final transcript we
+  // wait a short grace period, and if the player starts speaking again (SpeechStarted / interim
+  // text) we keep waiting, then answer everything said in one reply. Without this, a pause
+  // between "aunties ... sinuate" let the reply start and gate off the second word.
+
+  _collect(text) {
+    this._pending.push(text);
+    this._armFlush(this.opt.graceMs);
+  }
+
+  _userStillTalking() {
+    if (!this._pending.length) return;
+    // Hold the reply until the next final, but never longer than maxHoldMs.
+    this._armFlush(this.opt.maxHoldMs);
+  }
+
+  _armFlush(ms) {
+    clearTimeout(this._flushTimer);
+    if (ms <= 0) { this._flush(); return; }
+    this._flushTimer = setTimeout(() => this._flush(), ms);
+  }
+
+  _flush() {
+    clearTimeout(this._flushTimer);
+    const parts = this._pending;
+    this._pending = [];
+    if (!parts.length || !this.state.current) return;
+    const ctx = { targets: this.state.current.targets, found: this.state.current.found };
+    const kinds = parts.map((p) => classify(p, ctx).type);
+    // Several guess fragments become one utterance (one combined reply); anything with a
+    // command or a question is handled part by part, in order.
+    if (parts.length > 1 && kinds.every((k) => k === 'guesses' || k === 'miss' || k === 'noise')) {
+      const text = parts.join(' ');
+      this._enqueue(() => this._handle(text));
+    } else {
+      for (const p of parts) this._enqueue(() => this._handle(p));
+    }
   }
 
   async _sttFailed(err) {
@@ -148,7 +196,9 @@ export class DrillController {
     return this._chain;
   }
 
-  async _speak(text) {
+  // hold: more speech follows right away (multi-sentence chat), so skip the tail and leave the
+  // gate closed; the caller reopens it with _reopenGate().
+  async _speak(text, { hold = false } = {}) {
     if (!text || !this._active) return;
     this._log('said', text);
     this._speaking++;
@@ -158,9 +208,19 @@ export class DrillController {
     } catch (err) {
       await this._ttsFailed(err, text);
     }
+    this._lastSpoken = { tokens: tokenize(normalize(text)), gateOpenedAt: Date.now() };
+    if (hold) { this._speaking--; return; }
     await wait(this.opt.tailMs);
     this._speaking--;
-    this._lastSpoken = { tokens: tokenize(normalize(text)), gateOpenedAt: Date.now() };
+    this._lastSpoken.gateOpenedAt = Date.now();
+    if (this._speaking === 0 && this._active) this.stt.resume();
+  }
+
+  async _reopenGate() {
+    this._speaking++;
+    await wait(this.opt.tailMs);
+    this._speaking--;
+    if (this._lastSpoken) this._lastSpoken.gateOpenedAt = Date.now();
     if (this._speaking === 0 && this._active) this.stt.resume();
   }
 
@@ -223,8 +283,8 @@ export class DrillController {
     else this._ui({ heardText: text });
 
     if (s.allFound) {
-      if (got.length) await this._speak(R.correct(got, 0).replace(/ That's all of them\.$/, ''));
-      return this._endChallenge('complete');
+      const lead = got.length ? R.correct(got, 0).replace(/ That's all of them\.$/, '') : '';
+      return this._endChallenge('complete', lead);
     }
     if (got.length && dup.length) return this._speak(R.mixed(got, dup, s.remainingCount));
     if (got.length) return this._speak(R.correct(got, s.remainingCount));
@@ -244,8 +304,7 @@ export class DrillController {
     s.markFound(h.word, 'hint');
     this._ui({ statusText: `Revealed: ${h.word}`, clearHeard: true });
     if (s.allFound) {
-      await this._speak(R.reveal(h.word, 0).replace(/ That's all of them\.$/, ''));
-      return this._endChallenge('complete');
+      return this._endChallenge('complete', R.reveal(h.word, 0).replace(/ That's all of them\.$/, ''));
     }
     return this._speak(R.reveal(h.word, s.remainingCount));
   }
@@ -259,10 +318,11 @@ export class DrillController {
     return this._speak(`${R.skipping()} ${R.prompt(s.current.stem, s.current.letter)}`);
   }
 
-  async _endChallenge(reason) {
+  // lead: what to say first in the same breath (the last word found or revealed).
+  async _endChallenge(reason, lead = '') {
     const recap = this.state.beginChallengeEnd(reason);
     this._ui({ statusText: 'Say "ready" for the next challenge.', clearHeard: true });
-    return this._speak(R.recap(recap));
+    return this._speak(lead ? `${lead} ${R.recap(recap)}` : R.recap(recap));
   }
 
   async _advance() {
@@ -321,15 +381,18 @@ export class DrillController {
         utterance: text,
         onSentence: (sentence) => {
           spokeAny = true;
-          pending = pending.then(() => this._speak(sentence));
+          // Sentences play back to back; the gate reopens once, after the last one.
+          pending = pending.then(() => this._speak(sentence, { hold: true }));
         },
       });
       await pending;
-      if (!spokeAny && reply) await this._speak(reply);
+      if (spokeAny) await this._reopenGate();
+      else if (reply) await this._speak(reply);
     } catch (err) {
       console.warn('[drill] chat failed', err);
       await pending;
-      if (!spokeAny) await this._speak(R.didntCatch());
+      if (spokeAny) await this._reopenGate();
+      else await this._speak(R.didntCatch());
       return;
     }
     if (reply) {

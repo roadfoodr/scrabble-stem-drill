@@ -9,7 +9,7 @@ const UPSTREAM = {
     url: 'https://api.deepgram.com/v1/listen',
     params: {
       model: 'nova-3', encoding: 'linear16', sample_rate: '16000', channels: '1',
-      interim_results: 'true', endpointing: '600', utterance_end_ms: '1000',
+      interim_results: 'true', endpointing: '400', utterance_end_ms: '1000', vad_events: 'true',
       punctuate: 'false', smart_format: 'false',
     },
     controls: new Set(['Configure', 'CloseStream', 'KeepAlive', 'Finalize']),

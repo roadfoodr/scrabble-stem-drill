@@ -79,8 +79,10 @@ export function recap({ reason, allWords, foundWords, remainingWords }) {
     parts.push(`You found ${num(foundWords.length)} of ${num(total)}.`);
   }
   parts.push(total === 1 ? `The word is ${say(allWords[0])}.` : `The words are ${list(allWords)}.`);
+  // Then the shorter of "what you missed" / "what you got", so nothing is read twice in full.
   if (remainingWords.length && remainingWords.length < total) {
-    parts.push(`You missed ${list(remainingWords)}.`);
+    if (foundWords.length >= remainingWords.length) parts.push(`You missed ${list(remainingWords)}.`);
+    else if (foundWords.length) parts.push(`You got ${list(foundWords)}.`);
   }
   parts.push(readyPrompt());
   return parts.join(' ');
