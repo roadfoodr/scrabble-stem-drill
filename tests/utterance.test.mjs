@@ -60,7 +60,7 @@ test('classify routes commands, questions, misses and noise', () => {
 test('hint synonyms that recognize more reliably than a lone "hint"', () => {
   const ctx = { targets: G, found: none };
   for (const t of ['clue', 'help', 'give me a clue', 'hints please']) assert.equal(classify(t, ctx).command, 'hint', t);
-  assert.notEqual(classify('end', ctx).command, 'hint');
+  for (const t of ['end', 'and', 'head', 'int']) assert.equal(classify(t, ctx).command, 'hint', t);   // user's real mishearings of a lone "hint"
 });
 
 test('a rack anagram that is not a target is never fuzzily credited', () => {
@@ -80,7 +80,9 @@ test('a lone near-miss of a short command counts as that command', () => {
   const ctx = { targets: G, found: none };
   for (const t of ['int', 'hin', 'hints', 'Hint.']) assert.equal(classify(t, ctx).command, 'hint', t);
   for (const t of ['skit', 'kip']) assert.equal(classify(t, ctx).command, 'skip', t);
-  for (const t of ['end', 'and', 'it', 'okay']) assert.equal(classify(t, ctx).type === 'command', false, t);
+  for (const t of ['it', 'okay', 'um']) assert.equal(classify(t, ctx).type === 'command', false, t);
+  assert.equal(classify('seating and teasing', ctx).type, 'guesses', '"and" inside a list is still just a separator');
+  assert.notEqual(classify('the end', ctx).command, 'hint', 'only when said alone');
   assert.equal(classify('int teasing', ctx).type, 'guesses', 'only when the word stands alone');
 });
 

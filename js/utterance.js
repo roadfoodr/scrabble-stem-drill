@@ -32,7 +32,10 @@ const COMMAND_PATTERNS = {
   giveUp: /\b(I GIVE UP|GIVE UP|FINISH|FINISHED|DONE|MOVE ON|END CHALLENGE|END THIS CHALLENGE|THATS ALL|THAT IS ALL)\b/,
 };
 
-const NOT_READY = /\b(NOT READY|NOT YET|WAIT|HOLD ON|STOP)\b/;
+// What a lone "hint" has come back as (user's real-voice tests, plus close variants).
+const HINT_SOUNDALIKES = new Set(['END', 'AND', 'HEAD', 'INT', 'HEN', 'HAND', 'HIND', 'HENT', 'INN']);
+
+const NOT_READY =/\b(NOT READY|NOT YET|WAIT|HOLD ON|STOP)\b/;
 const READY = /\b(READY|CONTINUE|NEXT|YES|YEAH|YEP|OK|OKAY|ALRIGHT|SURE|GO|PROCEED|MOVE ON|KEEP GOING|LETS GO|GO AHEAD)\b/;
 
 export function isAdvanceConfirmation(norm) {
@@ -49,9 +52,10 @@ export function detectCommand(norm) {
   for (const [cmd, re] of Object.entries(COMMAND_PATTERNS)) {
     if (re.test(norm) && toks.length <= 6) return cmd;
   }
-  // A lone short word one edit from a command is that command: the recognizer drops or
-  // swaps a sound on a single short word ("hint" heard as "int", "skip" as "skit").
-  // Two edits ("end" for "hint") is too loose: "end" can mean ending the challenge.
+  // A lone "hint" loses or blurs its h: the user's tests heard "end", "int", "head" and
+  // "and". Said alone, none of these means anything else in the drill.
+  if (toks.length === 1 && HINT_SOUNDALIKES.has(toks[0])) return 'hint';
+  // A lone short word one edit from a command is that command ("skip" heard as "skit").
   if (toks.length === 1 && toks[0].length >= 3 && toks[0].length <= 5) {
     for (const [word, cmd] of [['HINT', 'hint'], ['CLUE', 'hint'], ['SKIP', 'skip']]) {
       if (levenshtein(toks[0], word) <= 1) return cmd;
