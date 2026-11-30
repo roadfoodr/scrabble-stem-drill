@@ -8,6 +8,7 @@ export class AudioPlayback {
     this._nodes = new Set();
     this._waiters = [];
     this._timer = null;
+    this._wallEnd = 0;   // performance.now() by which everything queued should have played
   }
 
   // samples: Int16Array of mono PCM at `rate` Hz.
@@ -28,12 +29,21 @@ export class AudioPlayback {
     this._nextPlayTime = start + buffer.duration;
     this._nodes.add(src);
     src.onended = () => this._nodes.delete(src);
+    // Wall-clock backstop, with 1 s of slack for scheduling jitter.
+    this._wallEnd = performance.now() + this._clockRemainingMs() + 1000;
     this._schedule();
   }
 
+  _clockRemainingMs() {
+    return Math.max(0, (this._nextPlayTime - getAudioContext().currentTime) * 1000);
+  }
+
+  // Queued audio still to play. If the AudioContext stalls (suspended mid-reply by a call,
+  // Siri or another app), its clock stops and this would never reach zero: drained() would
+  // never resolve and the mic gate would stay shut. The wall-clock bound ends the wait.
   get remainingMs() {
-    const ctx = getAudioContext();
-    return Math.max(0, (this._nextPlayTime - ctx.currentTime) * 1000);
+    if (performance.now() >= this._wallEnd) return 0;
+    return this._clockRemainingMs();
   }
 
   // Resolves once everything queued so far has played (or flush() is called).
@@ -59,6 +69,7 @@ export class AudioPlayback {
     for (const n of this._nodes) { try { n.stop(); } catch {} }
     this._nodes.clear();
     this._nextPlayTime = 0;
+    this._wallEnd = 0;
     clearTimeout(this._timer);
     this._release();
   }

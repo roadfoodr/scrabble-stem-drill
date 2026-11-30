@@ -84,7 +84,7 @@ export function recap({ reason, allWords, foundWords, remainingWords }) {
   const total = allWords.length;
   const parts = [];
   if (reason === 'complete' && remainingWords.length === 0) {
-    parts.push(total === 1 ? 'You got it.' : `You got all ${num(total)}.`);
+    parts.push(total === 1 ? 'You got it.' : total === 2 ? 'You got both.' : `You got all ${num(total)}.`);
   } else if (reason === 'complete') {
     parts.push('That covers them all.');
   } else {
