@@ -56,3 +56,9 @@ test('classify routes commands, questions, misses and noise', () => {
   assert.equal(classify('p a t i', ctx).type, 'noise');     // partial spelling is not a chat turn
   assert.equal(classify('seating', ctx).type, 'guesses');
 });
+
+test('hint synonyms that recognize more reliably than a lone "hint"', () => {
+  const ctx = { targets: G, found: none };
+  for (const t of ['clue', 'help', 'give me a clue', 'hints please']) assert.equal(classify(t, ctx).command, 'hint', t);
+  assert.notEqual(classify('end', ctx).command, 'hint');
+});

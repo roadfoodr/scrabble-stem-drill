@@ -160,10 +160,11 @@ export class DrillController {
   }
 
   // The challenge's targets plus the command words (the bench heard a synthetic "ready"
-  // as "ratty"/"radi" without help).
+  // as "ratty"/"radi" without help). Lower case, per Deepgram's keyterm guidance for
+  // ordinary words: upper-case keyterms turned the user's "terrain" into "train".
   _keyterms() {
-    const words = this.state.current ? Array.from(this.state.current.targets) : [];
-    return [...words, 'ready', 'hint', 'skip', 'repeat'];
+    const words = this.state.current ? Array.from(this.state.current.targets, (w) => w.toLowerCase()) : [];
+    return [...words, 'ready', 'hint', 'clue', 'skip', 'repeat'];
   }
 
   // ---------- echo control ----------

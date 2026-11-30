@@ -39,7 +39,7 @@ test('announces the challenge, credits words, confirms with the count', async ()
   const { stt, tts, c, state } = setup();
   await c.start();
   assert.equal(tts.spoken[0], 'Tisane plus G. Tell me all the bingos.');
-  assert.ok(stt.keyterms.includes('SEATING') && stt.keyterms.includes('ready'));
+  assert.ok(stt.keyterms.includes('seating') && stt.keyterms.includes('ready'));
   assert.equal(stt.paused, false, 'gate reopens after speaking');
   stt.say('seating and teasing');
   await settle(c);
@@ -70,7 +70,7 @@ test('give up -> recap reads every word -> ready advances', async () => {
   await settle(c);
   assert.equal(state.current.letter, 'E');
   assert.equal(tts.spoken.at(-1), 'Tisane plus E. Tell me all the bingos.');
-  assert.ok(stt.keyterms.includes('ETESIAN'));
+  assert.ok(stt.keyterms.includes('etesian'));
   c.stop();
 });
 
