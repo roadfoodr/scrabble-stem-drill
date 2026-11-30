@@ -65,12 +65,50 @@ export function overCredited(guesses, transcript, targets, found = []) {
   return ranked.slice(said.length);
 }
 
+// Does the transcript contain anything that could be `word`? Gemini once credited THERIAN
+// when the user said "hint" (transcribed "and"): it re-sent a word the app had declined a
+// moment earlier. Transcripts of obscure words are rough ("hernet" for HAIRNET, "in earth"
+// for INEARTH, "artista" for ARTIEST), so the bar is low: some word, two or three adjacent
+// words joined, or a run of spelled letters, of 4+ letters and within about half the word's
+// length in edits. Four or more tokens, mostly one to three letters ("tee aitch ee ..."),
+// look like spelling and are trusted, since letter names transcribe badly.
+export function transcriptSupports(word, transcript) {
+  const w = normWord(word);
+  const toks = String(transcript || '').toUpperCase().split(/[^A-Z]+/).filter(Boolean);
+  if (!toks.length) return true;   // nothing to check against
+  if (toks.length >= 4 && toks.filter((t) => t.length <= 3).length >= toks.length * 0.75) return true;
+  const frags = [];
+  toks.forEach((t, i) => {
+    frags.push(t);
+    if (i + 1 < toks.length) frags.push(t + toks[i + 1]);
+    if (i + 2 < toks.length) frags.push(t + toks[i + 1] + toks[i + 2]);
+  });
+  let run = '';
+  for (const t of [...toks, '--']) {
+    if (t.length === 1) run += t;
+    else { if (run) frags.push(run); run = ''; }
+  }
+  const max = Math.ceil(w.length / 2);
+  return frags.some((f) => f.length >= 4 && editDistance(f, w) <= max);
+}
+
+// A lone "hint" loses or blurs its h: v3's testing heard "end", "int", "head" and "and".
+// Said alone, none of these is a guess.
+const HINT_SOUNDALIKES = new Set(['HINT', 'HINTS', 'END', 'AND', 'HEAD', 'INT', 'HEN', 'HAND', 'HIND', 'HENT', 'INN', 'CLUE']);
+
+export function soundsLikeHint(transcript) {
+  const toks = String(transcript || '').toUpperCase().split(/[^A-Z]+/).filter(Boolean);
+  return toks.length === 1 && HINT_SOUNDALIKES.has(toks[0]);
+}
+
 // Words that mean "end (or skip) this challenge". Gemini once ended a challenge when the
 // user said "inertia", so the app checks the user's own words before ending one.
 const ENDING = /\b(GIVE UP|GIVING UP|I GIVE|FINISH|FINISHED|DONE|MOVE ON|NEXT|SKIP|END|ENOUGH|THATS ALL|THAT IS ALL|STOP|QUIT|PASS|NO MORE|IM OUT)\b/;
 
 export function soundsLikeEnding(text) {
   const n = String(text || '').toUpperCase().replace(/['’]/g, '').replace(/[^A-Z]+/g, ' ').trim();
+  // A lone "end" is far more often "hint" with its h lost.
+  if (soundsLikeHint(n)) return false;
   return ENDING.test(n);
 }
 

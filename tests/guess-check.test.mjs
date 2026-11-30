@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { batchText, checkGuess, overCredited, recapText, soundsLikeEnding, spoken } from '../js/guess-check.js';
+import { batchText, checkGuess, overCredited, recapText, soundsLikeEnding, soundsLikeHint, spoken, transcriptSupports } from '../js/guess-check.js';
 import { DATA } from '../js/data.js';
 
 const D = new Set(DATA.SATIRE.D);   // has STAIDER, not STAIRED
@@ -56,6 +56,28 @@ test('one spoken word credited as two targets keeps only the closest', () => {
   // Spelled letters or no transcript: can't count words, leave it alone.
   assert.deepEqual(overCredited([g('ARTIEST'), g('ARTISTE')], 'a r t i e s t', T), []);
   assert.deepEqual(overCredited([g('ARTIEST'), g('ARTISTE')], '', T), []);
+});
+
+test('a credit needs something like the word in the transcript', () => {
+  // The bug: "hint" transcribed as "and", and Gemini re-sent THERIAN.
+  assert.equal(transcriptSupports('THERIAN', 'and'), false);
+  assert.equal(transcriptSupports('THERIAN', 'okay what'), false);
+  // Rough transcripts of real attempts still count.
+  assert.equal(transcriptSupports('HAIRNET', 'hernet inearth'), true);
+  assert.equal(transcriptSupports('INEARTH', 'hernet in earth'), true);
+  assert.equal(transcriptSupports('ARTIEST', 'artista'), true);
+  assert.equal(transcriptSupports('THERIAN', 'the rian'), true);
+  // Spelled letters, and no transcript at all, are trusted.
+  assert.equal(transcriptSupports('THERIAN', 't h e r i a n'), true);
+  assert.equal(transcriptSupports('THERIAN', 'tee aitch ee are eye ay en'), true);
+  assert.equal(transcriptSupports('THERIAN', ''), true);
+});
+
+test('a lone hint soundalike is a hint, and a lone "end" does not end the challenge', () => {
+  for (const t of ['hint', 'Hint.', 'and', 'end', 'int', 'head']) assert.equal(soundsLikeHint(t), true, t);
+  for (const t of ['hint please', 'inearth', 'and therian', '']) assert.equal(soundsLikeHint(t), false, t);
+  assert.equal(soundsLikeEnding('end'), false);
+  assert.equal(soundsLikeEnding('end challenge'), true);
 });
 
 test('a challenge only ends on the user\'s own give-up or skip words', () => {

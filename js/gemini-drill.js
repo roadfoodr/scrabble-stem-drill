@@ -2,7 +2,7 @@ import { GeminiSession } from './gemini-session.js';
 import { AudioCapture } from './audio-capture.js';
 import { AudioPlayback } from './audio-playback.js';
 import { buildChallengePrompt } from './system-prompt.js';
-import { batchText, checkGuess, isRackAnagram, leftPhrase, normWord, overCredited, recapText, say, soundsLikeEnding, spoken } from './guess-check.js';
+import { batchText, checkGuess, isRackAnagram, leftPhrase, normWord, overCredited, recapText, say, soundsLikeEnding, soundsLikeHint, spoken, transcriptSupports } from './guess-check.js';
 
 // Half-duplex: while Gemini's reply is queued or playing, plus this tail, the mic sends
 // silence instead of audio. On a car speaker Gemini otherwise hears itself, cuts itself
@@ -34,6 +34,13 @@ const CONNECT_TIMEOUT_MS = 5000;
 
 const words = (s) => String(s || '').toUpperCase().replace(/[^A-Z ]+/g, ' ').trim().split(/\s+/).filter(Boolean);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// A guess the app declined. Said explicitly: an empty, statusless reply left Gemini holding
+// the word, and it re-sent it on the user's next sound.
+const notCredited = (spokenText) => ({
+  status: 'not_credited',
+  note: 'This word was not counted: the user did not say it. Do not report it again unless the user says it again.',
+  spokenText,
+});
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timed out')), ms))]);
 
 export class GeminiDrill {
@@ -215,12 +222,15 @@ export class GeminiDrill {
       // Ending a challenge, and several credits at once, are checked against the transcript
       // whenever they happen.
       const isEnd = calls.some((c) => c.name === 'end_challenge');
-      if (!this._userTextSinceReopen() && (isEnd || credits.length > 1 || (isGuess && this._inEchoWindow()))) {
+      // Every guess is now checked against the transcript, so any guess waits for it.
+      if (!this._userTextSinceReopen() && (isEnd || isGuess)) {
         const t0 = performance.now();
         while (!this._userTextSinceReopen() && performance.now() - t0 < TRANSCRIPT_WAIT_MS) await sleep(50);
         if (performance.now() - t0 >= 100) this._log('guard', `waited ${Math.round(performance.now() - t0)} ms for the transcript`);
       }
       this._overCredit = this._findOverCredit(credits);
+      this._batchCredits = credits.length;
+      this._batchHintGiven = false;
     };
 
     session.onAfterToolCalls = (calls, results) => {
@@ -382,9 +392,15 @@ export class GeminiDrill {
       return { status: 'ignored', spokenText: '' };
     }
 
+    const transcript = this._userTextSinceReopen();
+
+    // A lone "hint" often comes through as "and", "end" or "int", and Gemini may take it for
+    // a guess. Give the hint instead (once per batch).
+    if (soundsLikeHint(transcript)) return this._hintFromGuess();
+
     // `heard` is Gemini's own claim and can simply repeat the target, so the transcript
     // gets a say too: a rack anagram that isn't a target, in either, is a wrong answer.
-    const transcriptAnagram = words(this._userTextSinceReopen()).find((t) => !targets.has(t) && isRackAnagram(t, targets));
+    const transcriptAnagram = words(transcript).find((t) => !targets.has(t) && isRackAnagram(t, targets));
     const checked = checkGuess(word, transcriptAnagram || heard, targets);
     if (checked.rejected) {
       this._emitUiUpdate({ heardText: checked.word });
@@ -392,7 +408,16 @@ export class GeminiDrill {
     }
 
     // One spoken word that came back as several targets: only the closest one is credited.
-    if (this._overCredit?.includes(checked.word)) return { status: 'ignored', spokenText: '' };
+    if (this._overCredit?.includes(checked.word)) return notCredited('');
+
+    // Nothing the user said resembles this word: Gemini is likely re-sending one the app
+    // declined earlier. Alone, say what was heard; in a batch, drop it quietly.
+    if (!transcriptSupports(checked.word, transcript)) {
+      this._log('guard', `${checked.word} not credited: nothing like it in transcript "${transcript}"`);
+      if (this._batchCredits > 1) return notCredited('');
+      this._emitUiUpdate({ heardText: transcript });
+      return { ...notCredited(spoken.misheard(transcript)), _say: { kind: 'misheard', word: transcript } };
+    }
 
     const result = this.state.markFound(checked.word);
     if (result === 'invalid') {
@@ -507,6 +532,7 @@ export class GeminiDrill {
       return { status: 'ignored', spokenText: '' };
     }
     if (this.state.awaitingAdvance) return { status: 'ignored', spokenText: '' };
+    if (soundsLikeHint(this._userTextSinceReopen()) || soundsLikeHint(text)) return this._hintFromGuess();
     const w = normWord(text);
     // Gemini sometimes reports a real target here; score it like any guess.
     if (this.state.current.targets.has(w)) return this._handleWordFound(w, w);
@@ -563,6 +589,15 @@ export class GeminiDrill {
       });
     }, 0);
     return { status: 'ok', advancing: true };
+  }
+
+  // A guess tool call whose transcript is a lone "hint" soundalike: give the hint once per
+  // batch; any other call in the batch says nothing.
+  _hintFromGuess() {
+    if (this._batchHintGiven) return { status: 'ignored', spokenText: '' };
+    this._batchHintGiven = true;
+    this._log('guard', `transcript "${this._userTextSinceReopen()}" sounds like "hint": giving a hint`);
+    return { ...this._requestHint(), note: 'The user asked for a hint.' };
   }
 
   _requestHint() {
