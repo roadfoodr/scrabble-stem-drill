@@ -49,6 +49,14 @@ export function detectCommand(norm) {
   for (const [cmd, re] of Object.entries(COMMAND_PATTERNS)) {
     if (re.test(norm) && toks.length <= 6) return cmd;
   }
+  // A lone short word one edit from a command is that command: the recognizer drops or
+  // swaps a sound on a single short word ("hint" heard as "int", "skip" as "skit").
+  // Two edits ("end" for "hint") is too loose: "end" can mean ending the challenge.
+  if (toks.length === 1 && toks[0].length >= 3 && toks[0].length <= 5) {
+    for (const [word, cmd] of [['HINT', 'hint'], ['CLUE', 'hint'], ['SKIP', 'skip']]) {
+      if (levenshtein(toks[0], word) <= 1) return cmd;
+    }
+  }
   return null;
 }
 

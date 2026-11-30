@@ -75,3 +75,11 @@ test('a rack anagram that is not a target is never fuzzily credited', () => {
   assert.equal(m.type, 'miss');
   assert.deepEqual(m.anagrams, [], 'a 5-letter word is a mishearing, not a wrong anagram');
 });
+
+test('a lone near-miss of a short command counts as that command', () => {
+  const ctx = { targets: G, found: none };
+  for (const t of ['int', 'hin', 'hints', 'Hint.']) assert.equal(classify(t, ctx).command, 'hint', t);
+  for (const t of ['skit', 'kip']) assert.equal(classify(t, ctx).command, 'skip', t);
+  for (const t of ['end', 'and', 'it', 'okay']) assert.equal(classify(t, ctx).type === 'command', false, t);
+  assert.equal(classify('int teasing', ctx).type, 'guesses', 'only when the word stands alone');
+});
