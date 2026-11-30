@@ -43,6 +43,8 @@ iPhone Safari
   - `?sttmodel=flux` (Deepgram Flux instead of Nova-3), `?stt=webspeech`, `?stt=inject` (no mic; type `__drillSay("seating")` in the console)
   - `?tts=gemini` (Gemini TTS, voice Kore, ~2 s slower), `?tts=webspeech`, `?voice=hannah`
   - `?chat=none`
+  - Tuning: `?grace=900` (ms to wait for more words before replying), `?endpointing=400` (Nova-3 pause that ends an utterance), `?debug=1` (on-page log of what was heard and said)
+- **Pacing:** the app waits about a second after you stop before replying, and keeps waiting while you start another word, so you can list several words with pauses and get one combined confirmation.
 
 ## Setup
 
