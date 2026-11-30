@@ -1,170 +1,92 @@
+// Mic -> 16 kHz mono linear16 chunks (80 ms by default, as Deepgram Flux recommends).
+// Uses the shared AudioContext at the device's native rate and resamples in the worklet
+// with a box-filter average, so 48 kHz -> 16 kHz doesn't alias.
+import { getAudioContext } from './audio-context.js';
+
 const TARGET_RATE = 16000;
-const CHUNK_SAMPLES = 1600; // ~100ms at 16kHz
 
 const WORKLET_CODE = `
 class PCMProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
-    this._buffer = [];
-    this._targetRate = options.processorOptions.targetRate || 16000;
-    this._needsResample = Math.abs(sampleRate - this._targetRate) > 1;
-    this._resampleRatio = this._needsResample ? this._targetRate / sampleRate : 1;
-    this._resampleAccum = 0;
-    this._chunkSize = options.processorOptions.chunkSize || 1600;
+    const o = options.processorOptions;
+    this._ratio = sampleRate / o.targetRate;   // input samples per output sample
+    this._chunk = o.chunkSize;
+    this._out = new Int16Array(this._chunk);
+    this._n = 0;
+    this._pos = 0;      // fractional position of the next output sample, in input samples
+    this._acc = 0;
+    this._cnt = 0;
   }
-
   process(inputs) {
-    const input = inputs[0]?.[0];
+    const input = inputs[0] && inputs[0][0];
     if (!input) return true;
-
-    if (this._needsResample) {
-      for (let i = 0; i < input.length; i++) {
-        this._resampleAccum += this._resampleRatio;
-        if (this._resampleAccum >= 1) {
-          this._resampleAccum -= 1;
-          this._buffer.push(Math.max(-32768, Math.min(32767, (input[i] * 32767) | 0)));
+    for (let i = 0; i < input.length; i++) {
+      this._acc += input[i];
+      this._cnt++;
+      this._pos += 1;
+      if (this._pos >= this._ratio) {
+        this._pos -= this._ratio;
+        const v = this._acc / this._cnt;
+        this._acc = 0; this._cnt = 0;
+        this._out[this._n++] = Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
+        if (this._n === this._chunk) {
+          this.port.postMessage(this._out.buffer, [this._out.buffer]);
+          this._out = new Int16Array(this._chunk);
+          this._n = 0;
         }
       }
-    } else {
-      for (let i = 0; i < input.length; i++) {
-        this._buffer.push(Math.max(-32768, Math.min(32767, (input[i] * 32767) | 0)));
-      }
-    }
-
-    while (this._buffer.length >= this._chunkSize) {
-      const chunk = new Int16Array(this._buffer.splice(0, this._chunkSize));
-      this.port.postMessage(chunk.buffer, [chunk.buffer]);
     }
     return true;
   }
 }
-registerProcessor('pcm-processor', PCMProcessor);
+registerProcessor('pcm16-processor', PCMProcessor);
 `;
 
-function int16ToBase64(buffer) {
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
-}
+let workletLoaded = null;
 
 export class AudioCapture {
-  constructor() {
-    this.onChunk = null;
-    this._ctx = null;
+  constructor({ chunkMs = 80 } = {}) {
+    this.sampleRate = TARGET_RATE;
+    this.chunkSamples = Math.round(TARGET_RATE * chunkMs / 1000);
+    this.onChunk = null;   // (ArrayBuffer of Int16 PCM) => void
     this._stream = null;
     this._source = null;
-    this._workletNode = null;
-    this._scriptNode = null;
+    this._node = null;
+    this._sink = null;
   }
 
   async start() {
-    this._stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-
-    // Try to create context at target rate; iOS may ignore this
-    this._ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: TARGET_RATE });
-    const actualRate = this._ctx.sampleRate;
-
-    this._source = this._ctx.createMediaStreamSource(this._stream);
-
-    try {
-      await this._setupWorklet(actualRate);
-    } catch {
-      this._setupScriptProcessor(actualRate);
-    }
-
-    // iOS requires resume inside a user gesture -- caller should ensure this
-    if (this._ctx.state === 'suspended') {
-      await this._ctx.resume();
-    }
-  }
-
-  async _setupWorklet(actualRate) {
-    const blob = new Blob([WORKLET_CODE], { type: 'application/javascript' });
-    const url = URL.createObjectURL(blob);
-    try {
-      await this._ctx.audioWorklet.addModule(url);
-    } finally {
-      URL.revokeObjectURL(url);
-    }
-
-    this._workletNode = new AudioWorkletNode(this._ctx, 'pcm-processor', {
-      processorOptions: {
-        targetRate: TARGET_RATE,
-        chunkSize: CHUNK_SAMPLES,
-      },
+    this._stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
+    const ctx = getAudioContext();
+    if (ctx.state === 'suspended') await ctx.resume().catch(() => {});
+    if (!workletLoaded) {
+      const url = URL.createObjectURL(new Blob([WORKLET_CODE], { type: 'application/javascript' }));
+      workletLoaded = ctx.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url));
+    }
+    await workletLoaded;
 
-    this._workletNode.port.onmessage = (e) => {
-      if (this.onChunk) {
-        this.onChunk(int16ToBase64(e.data));
-      }
-    };
-
-    this._source.connect(this._workletNode);
-    this._workletNode.connect(this._ctx.destination); // required for processing to run
-  }
-
-  _setupScriptProcessor(actualRate) {
-    const bufferSize = 4096;
-    this._scriptNode = this._ctx.createScriptProcessor(bufferSize, 1, 1);
-
-    const needsResample = Math.abs(actualRate - TARGET_RATE) > 1;
-    const ratio = needsResample ? TARGET_RATE / actualRate : 1;
-    let accumBuffer = [];
-    let resampleAccum = 0;
-
-    this._scriptNode.onaudioprocess = (e) => {
-      const input = e.inputBuffer.getChannelData(0);
-
-      if (needsResample) {
-        for (let i = 0; i < input.length; i++) {
-          resampleAccum += ratio;
-          if (resampleAccum >= 1) {
-            resampleAccum -= 1;
-            accumBuffer.push(Math.max(-32768, Math.min(32767, (input[i] * 32767) | 0)));
-          }
-        }
-      } else {
-        for (let i = 0; i < input.length; i++) {
-          accumBuffer.push(Math.max(-32768, Math.min(32767, (input[i] * 32767) | 0)));
-        }
-      }
-
-      while (accumBuffer.length >= CHUNK_SAMPLES) {
-        const chunk = new Int16Array(accumBuffer.splice(0, CHUNK_SAMPLES));
-        if (this.onChunk) {
-          this.onChunk(int16ToBase64(chunk.buffer));
-        }
-      }
-    };
-
-    this._source.connect(this._scriptNode);
-    this._scriptNode.connect(this._ctx.destination);
+    this._source = ctx.createMediaStreamSource(this._stream);
+    this._node = new AudioWorkletNode(ctx, 'pcm16-processor', {
+      processorOptions: { targetRate: TARGET_RATE, chunkSize: this.chunkSamples },
+    });
+    this._node.port.onmessage = (e) => this.onChunk?.(e.data);
+    // The worklet writes no output; a muted sink keeps it pulled on every browser.
+    this._sink = ctx.createGain();
+    this._sink.gain.value = 0;
+    this._source.connect(this._node);
+    this._node.connect(this._sink);
+    this._sink.connect(ctx.destination);
   }
 
   stop() {
-    if (this._workletNode) {
-      this._workletNode.disconnect();
-      this._workletNode = null;
-    }
-    if (this._scriptNode) {
-      this._scriptNode.disconnect();
-      this._scriptNode = null;
-    }
-    if (this._source) {
-      this._source.disconnect();
-      this._source = null;
-    }
-    if (this._stream) {
-      this._stream.getTracks().forEach(t => t.stop());
-      this._stream = null;
-    }
-    if (this._ctx) {
-      this._ctx.close().catch(() => {});
-      this._ctx = null;
-    }
+    try { this._source?.disconnect(); } catch {}
+    try { this._node?.disconnect(); } catch {}
+    try { this._sink?.disconnect(); } catch {}
+    if (this._node) this._node.port.onmessage = null;
+    this._stream?.getTracks().forEach((t) => t.stop());
+    this._stream = this._source = this._node = this._sink = null;
   }
 }

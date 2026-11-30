@@ -1,15 +1,29 @@
 const MODEL = 'models/gemini-3.8-live';
 
+function bufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
 export class GeminiSession {
-  constructor(workerUrl) {
+  // options.silenceMs / options.endSensitivity tune Gemini's end-of-speech detection
+  // (realtimeInputConfig.automaticActivityDetection). Unset means Gemini's default.
+  constructor(workerUrl, options = {}) {
     this._workerUrl = workerUrl;
+    this._options = options;
     this._ws = null;
     this._setupResolve = null;
     this._setupReject = null;
 
-    this.onAudio = null;       // (base64: string) => void
+    this.onAudio = null;       // (base64: string) => void; '' means flush playback
     this.onText = null;        // (text: string) => void
-    this.onToolCall = null;    // (name: string, args: object) => void
+    this.onToolCall = null;    // (name: string, args: object) => object
+    this.onTranscript = null;  // ({ who: 'user' | 'model', text }) => void
+    this.onTurnComplete = null; // () => void
     this.onError = null;       // (error: Error) => void
     this.onDisconnect = null;  // (info?: { code: number, reason: string, wasClean: boolean }) => void
   }
@@ -47,10 +61,6 @@ export class GeminiSession {
         } else {
           data = String(e.data);
         }
-        console.log('[GeminiSession] inbound frame', {
-          type: typeof e.data === 'string' ? 'string' : e.data?.constructor?.name || typeof e.data,
-          length: data.length,
-        });
         this._handleMessage(data);
       };
 
@@ -85,6 +95,20 @@ export class GeminiSession {
     });
   }
 
+  _realtimeInputConfig() {
+    // Barge-in stays on (the default). The app mutes the mic while a reply plays, so the
+    // user can only cut in once playback stops, e.g. after the runaway-reply guard; with
+    // NO_INTERRUPTION a rambling turn ignored the user for 35 s in testing.
+    const cfg = {};
+    if (this._options.noInterruption) cfg.activityHandling = 'NO_INTERRUPTION';
+    const aad = {};
+    if (this._options.silenceMs) aad.silenceDurationMs = this._options.silenceMs;
+    if (this._options.endSensitivity === 'low') aad.endOfSpeechSensitivity = 'END_SENSITIVITY_LOW';
+    if (this._options.endSensitivity === 'high') aad.endOfSpeechSensitivity = 'END_SENSITIVITY_HIGH';
+    if (Object.keys(aad).length) cfg.automaticActivityDetection = aad;
+    return cfg;
+  }
+
   _sendSetup(systemPrompt) {
     const setup = {
       setup: {
@@ -97,6 +121,9 @@ export class GeminiSession {
             },
           },
         },
+        realtimeInputConfig: this._realtimeInputConfig(),
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
         systemInstruction: {
           parts: [{ text: systemPrompt }],
         },
@@ -104,7 +131,7 @@ export class GeminiSession {
           functionDeclarations: [
             {
               name: 'request_hint',
-              description: 'Use this silently when the user asks for a hint so the app can advance the hint sequence and mirror the exact hint text in the UI. Read the returned spokenText aloud, and if challengeComplete is true then briefly congratulate the user, recap all valid words, and ask them to say ready when they want the next challenge.',
+              description: 'Use this silently when the user asks for a hint (or a clue, or help). Say the returned spokenText and nothing else.',
               parameters: {
                 type: 'object',
                 properties: {},
@@ -112,18 +139,19 @@ export class GeminiSession {
             },
             {
               name: 'mark_word_found',
-              description: 'Use this silently every time the user correctly guesses a new bingo word. Never say the tool name aloud. The UI updates only from this tool call. The tool response returns status "correct", "duplicate", or "invalid"; only treat the guess as newly accepted when the status is "correct".',
+              description: 'Use this silently for every guess that is, or sounds like, one of the target words. Never say the tool name aloud. The app checks the guess and returns status "correct", "duplicate", "invalid" or "ignored" with a spokenText; say the spokenText and nothing else. Only "correct" counts.',
               parameters: {
                 type: 'object',
                 properties: {
-                  word: { type: 'string', description: 'The correctly guessed word in uppercase' },
+                  word: { type: 'string', description: 'The target word you think the user meant, in uppercase' },
+                  heard: { type: 'string', description: 'What you literally heard the user say, in uppercase, even if it is not a target or not a real word' },
                 },
-                required: ['word'],
+                required: ['word', 'heard'],
               },
             },
             {
               name: 'report_incorrect_guess',
-              description: 'Use this silently when the user gives a guess that is not in the target set so the UI can show what you think you heard. Never say the tool name aloud.',
+              description: 'Use this silently when the user gives a guess that does not sound like any target word. Never say the tool name aloud. Say the returned spokenText and nothing else.',
               parameters: {
                 type: 'object',
                 properties: {
@@ -134,11 +162,11 @@ export class GeminiSession {
             },
             {
               name: 'end_challenge',
-              description: 'Use this silently when the current challenge should end. Reason "skip" goes straight to the next challenge; other reasons enter recap mode and wait for the user to say they are ready for the next challenge.',
+              description: 'Use this silently when the user gives up or wants to finish the challenge, or says skip. Reason "skip" goes straight to the next challenge; other reasons return a recap spokenText to read, then the app waits for the user to say ready.',
               parameters: {
                 type: 'object',
                 properties: {
-                  reason: { type: 'string', description: 'Why the challenge is ending: skip, give_up, complete, finish, or other short reason' },
+                  reason: { type: 'string', description: 'Why the challenge is ending: skip, give_up, finish, or other short reason' },
                 },
                 required: ['reason'],
               },
@@ -155,7 +183,8 @@ export class GeminiSession {
         }],
       },
     };
-    console.log('[GeminiSession] send setup');
+    if (!Object.keys(setup.setup.realtimeInputConfig).length) delete setup.setup.realtimeInputConfig;
+    console.log('[GeminiSession] send setup', setup.setup.realtimeInputConfig || '(default input config)');
     this._ws.send(JSON.stringify(setup));
   }
 
@@ -178,9 +207,11 @@ export class GeminiSession {
       return;
     }
 
+    const sc = msg.serverContent;
+
     // Server content (audio and/or text)
-    if (msg.serverContent?.modelTurn?.parts) {
-      for (const part of msg.serverContent.modelTurn.parts) {
+    if (sc?.modelTurn?.parts) {
+      for (const part of sc.modelTurn.parts) {
         if (part.inlineData?.data) {
           this.onAudio?.(part.inlineData.data);
         }
@@ -190,11 +221,16 @@ export class GeminiSession {
       }
     }
 
+    if (sc?.inputTranscription?.text) this.onTranscript?.({ who: 'user', text: sc.inputTranscription.text });
+    if (sc?.outputTranscription?.text) this.onTranscript?.({ who: 'model', text: sc.outputTranscription.text });
+
     // Interruption -- server signals it cut off its own output
-    if (msg.serverContent?.interrupted) {
+    if (sc?.interrupted) {
       // Caller should flush audio playback
       this.onAudio?.(''); // empty string signals flush
     }
+
+    if (sc?.turnComplete) this.onTurnComplete?.();
 
     // Tool calls (function calling)
     if (msg.toolCall?.functionCalls) {
@@ -236,13 +272,13 @@ export class GeminiSession {
     }
   }
 
-  sendAudio(base64Chunk) {
+  // pcm: ArrayBuffer of 16 kHz mono linear16.
+  sendAudio(pcm) {
     if (!this.connected) return;
-    console.log('[GeminiSession] send audio', base64Chunk.length);
     this._ws.send(JSON.stringify({
       realtimeInput: {
         audio: {
-          data: base64Chunk,
+          data: bufferToBase64(pcm),
           mimeType: 'audio/pcm;rate=16000',
         },
       },

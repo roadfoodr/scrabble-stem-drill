@@ -47,6 +47,8 @@ htmlcov/
 
 PLANNING/
 archived/
+.wrangler/
+node_modules/
 
 ### Editor / IDE / AI tooling ###
 

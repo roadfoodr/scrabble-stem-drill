@@ -1,79 +1,62 @@
+// Gapless PCM playback through the shared AudioContext. `isPlaying` covers everything
+// queued, not just the chunk that is sounding, so the mic gate can key off it.
+import { getAudioContext } from './audio-context.js';
+
 const OUTPUT_RATE = 24000;
 
 function base64ToInt16(base64) {
   const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
+  const bytes = new Uint8Array(binary.length - (binary.length % 2));
+  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
   return new Int16Array(bytes.buffer);
-}
-
-function int16ToFloat32(int16) {
-  const float32 = new Float32Array(int16.length);
-  for (let i = 0; i < int16.length; i++) {
-    float32[i] = int16[i] / 32768;
-  }
-  return float32;
 }
 
 export class AudioPlayback {
   constructor() {
-    this._ctx = null;
     this._nextPlayTime = 0;
-    this._activeNodes = [];
+    this._nodes = new Set();
   }
 
-  _ensureContext() {
-    if (!this._ctx) {
-      this._ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: OUTPUT_RATE });
-    }
-    if (this._ctx.state === 'suspended') {
-      this._ctx.resume().catch(() => {});
-    }
-  }
-
+  // Gemini Live sends base64 linear16 at 24 kHz.
   enqueue(base64Pcm) {
-    this._ensureContext();
-
-    const samples = int16ToFloat32(base64ToInt16(base64Pcm));
-    if (samples.length === 0) return;
-
-    const buffer = this._ctx.createBuffer(1, samples.length, OUTPUT_RATE);
-    buffer.getChannelData(0).set(samples);
-
-    const source = this._ctx.createBufferSource();
-    source.buffer = buffer;
-    source.connect(this._ctx.destination);
-
-    const startTime = Math.max(this._ctx.currentTime, this._nextPlayTime);
-    source.start(startTime);
-    this._nextPlayTime = startTime + buffer.duration;
-
-    this._activeNodes.push(source);
-    source.onended = () => {
-      const idx = this._activeNodes.indexOf(source);
-      if (idx !== -1) this._activeNodes.splice(idx, 1);
-    };
+    this.enqueueInt16(base64ToInt16(base64Pcm), OUTPUT_RATE);
   }
 
-  flush() {
-    for (const node of this._activeNodes) {
-      try { node.stop(); } catch {}
-    }
-    this._activeNodes = [];
-    this._nextPlayTime = 0;
+  enqueueInt16(samples, rate = OUTPUT_RATE) {
+    if (!samples.length) return;
+    const ctx = getAudioContext();
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    const buffer = ctx.createBuffer(1, samples.length, rate);
+    const ch = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; i++) ch[i] = samples[i] / 32768;
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(ctx.destination);
+    // Small lead on the first chunk so the start isn't clipped.
+    const start = Math.max(ctx.currentTime + 0.03, this._nextPlayTime);
+    src.start(start);
+    this._nextPlayTime = start + buffer.duration;
+    this._nodes.add(src);
+    src.onended = () => this._nodes.delete(src);
+  }
+
+  get remainingMs() {
+    return Math.max(0, (this._nextPlayTime - getAudioContext().currentTime) * 1000);
   }
 
   get isPlaying() {
-    return this._activeNodes.length > 0;
+    return this.remainingMs > 0;
   }
 
+  flush() {
+    for (const n of this._nodes) { try { n.stop(); } catch {} }
+    this._nodes.clear();
+    this._nextPlayTime = 0;
+  }
+
+  // The AudioContext is shared and outlives a session; only stop what is queued.
   close() {
     this.flush();
-    if (this._ctx) {
-      this._ctx.close().catch(() => {});
-      this._ctx = null;
-    }
   }
 }

@@ -1,9 +1,21 @@
 import { DrillState } from './state.js';
 import { GeminiDrill } from './gemini-drill.js';
 import { OfflineFallback } from './offline-fallback.js';
+import { unlockAudio } from './audio-context.js';
 
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(location.search);
+
+// Tuning overrides: ?tail=ms (mic mute after Gemini stops), ?vad=ms (silence that ends
+// the user's turn), ?eos=low|high (end-of-speech sensitivity), ?nointerrupt=1 (Gemini
+// ignores speech that starts while it is still generating).
+const num = (k) => (query.get(k) && Number.isFinite(+query.get(k)) ? +query.get(k) : undefined);
+const DRILL_OPTIONS = {
+  tailMs: num('tail'),
+  silenceMs: num('vad'),
+  endSensitivity: query.get('eos') || undefined,
+  noInterruption: query.get('nointerrupt') === '1',
+};
 
 // --- State ---
 let drillState = null;
@@ -221,7 +233,7 @@ async function startGemini() {
   drillState.buildQueue();
   drillState.loadPrompt(0);
 
-  geminiDrill = new GeminiDrill(drillState, WORKER_URL);
+  geminiDrill = new GeminiDrill(drillState, WORKER_URL, DRILL_OPTIONS);
   geminiDrill.onUiUpdate = applyGeminiUiUpdate;
   geminiDrill.onFallbackToOffline = () => {
     clearHeardGuess();
@@ -295,7 +307,7 @@ async function resume() {
   }
   refreshDrillUi();
 
-  geminiDrill = new GeminiDrill(drillState, WORKER_URL);
+  geminiDrill = new GeminiDrill(drillState, WORKER_URL, DRILL_OPTIONS);
   geminiDrill.onUiUpdate = applyGeminiUiUpdate;
   geminiDrill.onFallbackToOffline = () => {
     clearHeardGuess();
@@ -315,6 +327,8 @@ async function resume() {
 
 // --- Button handlers ---
 $('btnPrimary').addEventListener('click', async () => {
+  // iOS only starts audio from inside the tap, before any await.
+  if (mode === 'idle' || mode === 'paused') unlockAudio();
   switch (mode) {
     case 'idle':
       clearHeardGuess();
