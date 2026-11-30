@@ -16,20 +16,44 @@ const MAX_TURN_AUDIO_S = 25;
 // fill `heard` with that target. The transcript is the independent signal.
 const ECHO_WINDOW_MS = 3000;
 const MIN_GUESS_LETTERS = 4;
+const TRANSCRIPT_WAIT_MS = 800;
+// No speech, tool call or button press for this long: say so and pause (saves Gemini cost).
+const DEFAULT_IDLE_MS = 4 * 60 * 1000;
+// Reconnect attempts after a dropped socket or a server goAway. Resuming with the handle
+// keeps Gemini's context, but Gemini refuses it ("already connected to an existing client")
+// until the old upstream connection has closed, which can lag a drop; so resume twice, then
+// open a fresh session from the drill state (the prompt carries targets and found words).
+const RECONNECT_PLAN = [
+  { delayMs: 0, resume: true },
+  { delayMs: 1500, resume: true },
+  { delayMs: 500, resume: false },
+  { delayMs: 2000, resume: false },
+];
+// Worst case before offline mode: 4 delays (4 s) + 4 timeouts (20 s) if the network hangs.
+const CONNECT_TIMEOUT_MS = 5000;
 
 const words = (s) => String(s || '').toUpperCase().replace(/[^A-Z ]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timed out')), ms))]);
 
 export class GeminiDrill {
-  // options: { tailMs, silenceMs, endSensitivity } (the last two go to GeminiSession).
+  // options: { tailMs, idleMs, silenceMs, endSensitivity, noInterruption }
+  // (the last three go to GeminiSession).
   constructor(drillState, workerUrl, options = {}) {
     this.state = drillState;
     this._workerUrl = workerUrl;
     this._options = options;
     this._tailMs = options.tailMs ?? DEFAULT_TAIL_MS;
+    this._idleMs = options.idleMs ?? DEFAULT_IDLE_MS;
     this._session = null;
     this._capture = null;
     this._playback = null;
     this._advancing = false;
+    this._stopped = false;
+    this._reconnecting = false;
+    this._pendingGoAway = false;
+    this._kickoffPending = false; // the challenge hasn't been announced on any session yet
+    this._idleTimer = null;
     this._lastPlayingAt = -Infinity;
     this._silence = null;
     this._turnAudioS = 0;        // seconds of reply audio in the current model turn
@@ -38,19 +62,28 @@ export class GeminiDrill {
     this._replyOpen = false;
     this._userChunks = [];       // [{ t, text }] Gemini's input transcription, timestamped
     this._consumedAt = -Infinity; // user transcript before this has been judged already
-    this.log = [];               // recent guard decisions, for debugging
+    this._t0 = performance.now();
+    this.log = [];               // [{ at, kind, text }] for the ?debug=1 panel
 
     this.onUiUpdate = null;            // ({ statusText?: string, heardText?: string, clearHeard?: boolean }) => void
     this.onFallbackToOffline = null;   // () => void
+    this.onIdle = null;                // () => void; quiet too long, the caller should pause
+    this.onLog = null;                 // (entries) => void
   }
 
   async start() {
+    this._stopped = false;
     this._playback = new AudioPlayback();
     await this._openSession();
+    this._resetIdle();
   }
 
   stop() {
+    this._stopped = true;
+    clearTimeout(this._idleTimer);
     this._closeSession();
+    this._capture?.stop();
+    this._capture = null;
     this._playback?.close();
     this._playback = null;
   }
@@ -73,26 +106,74 @@ export class GeminiDrill {
     }
   }
 
-  async _openSession() {
-    const targets = Array.from(this.state.current.targets);
-    const found = Array.from(this.state.current.found);
+  // --- Debug log (?debug=1) ---
 
-    this._session = new GeminiSession(this._workerUrl, {
+  _log(kind, text) {
+    const now = performance.now();
+    const last = this.log[this.log.length - 1];
+    // Transcripts arrive in pieces: join consecutive pieces of the same kind.
+    if (last && last.kind === kind && (kind === 'heard' || kind === 'said') && now - last.t < 1500) {
+      // Reply pieces carry their own spaces ("Seven " + "left."); transcript pieces may not.
+      last.text = `${last.text}${kind === 'said' ? '' : ' '}${text}`.replace(/\s+/g, ' ');
+      last.t = now;
+    } else {
+      const s = Math.floor((now - this._t0) / 1000);
+      const at = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+      this.log.push({ t: now, at, kind, text: String(text) });
+      if (this.log.length > 60) this.log.shift();
+    }
+    this.onLog?.(this.log);
+  }
+
+  // --- Idle pause ---
+
+  _resetIdle() {
+    clearTimeout(this._idleTimer);
+    if (this._stopped || !this._idleMs) return;
+    this._idleTimer = setTimeout(() => this._onIdleTimeout(), this._idleMs);
+  }
+
+  async _onIdleTimeout() {
+    if (this._stopped) return;
+    this._log('idle', `quiet for ${Math.round(this._idleMs / 1000)} s, pausing`);
+    this._session?.sendText('The user has been quiet for a while. This is not a guess: do not call any tool. Say exactly this and nothing else: "Pausing. Tap resume when you\'re back."');
+    // Let that line play before the caller tears the session down.
+    const t0 = performance.now();
+    while (!this._playback?.isPlaying && performance.now() - t0 < 4000 && !this._stopped) await sleep(100);
+    while (this._playback?.isPlaying && performance.now() - t0 < 10000 && !this._stopped) await sleep(100);
+    if (!this._stopped) this.onIdle?.();
+  }
+
+  // --- Sessions ---
+
+  _prompt() {
+    return buildChallengePrompt(
+      this.state.current.stem,
+      this.state.current.letter,
+      Array.from(this.state.current.targets),
+      Array.from(this.state.current.found),
+      this.state.current.pendingAdvanceReason
+    );
+  }
+
+  _createSession(resumeHandle = null) {
+    const session = new GeminiSession(this._workerUrl, {
       silenceMs: this._options.silenceMs,
       endSensitivity: this._options.endSensitivity,
       noInterruption: this._options.noInterruption,
+      resumeHandle,
     });
-    this._capture = new AudioCapture();
-    this._turnAudioS = 0;
-    this._dropTurnAudio = false;
+    const live = () => session === this._session;
 
-    this._session.onAudio = (base64) => {
+    session.onAudio = (base64) => {
+      if (!live()) return;
       if (base64 === '') { this._playback?.flush(); return; }
       if (this._dropTurnAudio) return;
       // base64 of 24 kHz 16-bit mono: 4 chars = 3 bytes, 48000 bytes per second.
       this._turnAudioS += (base64.length * 3) / 4 / 48000;
       if (this._turnAudioS > MAX_TURN_AUDIO_S) {
         console.warn('GeminiDrill: runaway reply, dropping the rest of this turn');
+        this._log('guard', `runaway reply cut at ${MAX_TURN_AUDIO_S} s`);
         this._dropTurnAudio = true;
         this._playback?.flush();
         return;
@@ -100,75 +181,158 @@ export class GeminiDrill {
       this._playback?.enqueue(base64);
     };
 
-    this._session.onTranscript = ({ who, text }) => {
+    session.onTranscript = ({ who, text }) => {
+      if (!live()) return;
       if (who === 'user') {
         this._userChunks.push({ t: performance.now(), text });
         if (this._userChunks.length > 30) this._userChunks.shift();
+        this._log('heard', text);
+        this._resetIdle();
         return;
       }
       if (!this._replyOpen) { this._replyText = ''; this._replyOpen = true; }
       this._replyText += text;
+      this._log('said', text);
     };
 
-    this._session.onTurnComplete = () => {
+    session.onTurnComplete = () => {
+      if (!live()) return;
       this._turnAudioS = 0;
       this._dropTurnAudio = false;
       this._replyOpen = false;
-    };
-
-    this._session.onToolCall = (name, args) => {
-      if (name === 'request_hint') {
-        return this._requestHint();
-      } else if (name === 'mark_word_found') {
-        return this._handleWordFound(args.word, args.heard);
-      } else if (name === 'report_incorrect_guess') {
-        return this._handleIncorrectGuess(args.heard);
-      } else if (name === 'end_challenge') {
-        return this._handleEndChallenge(args.reason);
-      } else if (name === 'advance_to_next_challenge') {
-        return this._handleAdvanceToNextChallenge();
+      if (this._pendingGoAway) {
+        this._pendingGoAway = false;
+        this._reconnect('goAway');
       }
-
-      return { status: 'ignored' };
     };
 
-    this._session.onError = (err) => {
-      this._emitUiUpdate({ statusText: `Connection error: ${err.message}`, clearHeard: true });
+    // Gemini doesn't guarantee the user transcript arrives before its tool call. A guess the
+    // echo guard will judge (soon after the mic reopened) waits briefly for it, or a real
+    // word said right after a reply would look like an empty, echo-only turn.
+    session.onBeforeToolCalls = async (calls) => {
+      const isGuess = calls.some((c) => c.name === 'mark_word_found' || c.name === 'report_incorrect_guess');
+      if (!isGuess || !this._inEchoWindow() || this._userTextSinceReopen()) return;
+      const t0 = performance.now();
+      while (!this._userTextSinceReopen() && performance.now() - t0 < TRANSCRIPT_WAIT_MS) await sleep(50);
+      if (performance.now() - t0 >= 100) this._log('guard', `waited ${Math.round(performance.now() - t0)} ms for the transcript`);
     };
 
-    this._session.onDisconnect = (info) => {
-      console.log('GeminiDrill: onDisconnect fired', info || null);
-      this.onFallbackToOffline?.();
+    session.onToolCall = (name, args) => {
+      this._resetIdle();
+      const result = this._dispatchTool(name, args) || { status: 'ok' };
+      const shownArgs = Object.keys(args || {}).length ? ` ${JSON.stringify(args)}` : '';
+      this._log('tool', `${name}${shownArgs} -> ${result.status}`);
+      return result;
     };
 
-    const prompt = buildChallengePrompt(
-      this.state.current.stem,
-      this.state.current.letter,
-      targets,
-      found,
-      this.state.current.pendingAdvanceReason
-    );
+    session.onError = (err) => {
+      if (!live()) return;
+      this._log('conn', `error: ${err.message}`);
+    };
 
+    session.onDisconnect = (info) => {
+      if (!live()) return;
+      console.log('GeminiDrill: socket closed', info || null);
+      this._log('conn', `closed (${info?.code ?? '?'})`);
+      this._reconnect('closed');
+    };
+
+    session.onGoAway = (timeLeft) => {
+      if (!live()) return;
+      this._log('conn', `server goAway (${timeLeft ?? '?'} left)`);
+      // Don't cut a reply short: switch connections once the current turn completes.
+      if (this._replyOpen) this._pendingGoAway = true;
+      else this._reconnect('goAway');
+    };
+
+    return session;
+  }
+
+  _dispatchTool(name, args) {
+    if (name === 'request_hint') return this._requestHint();
+    if (name === 'mark_word_found') return this._handleWordFound(args.word, args.heard);
+    if (name === 'report_incorrect_guess') return this._handleIncorrectGuess(args.heard);
+    if (name === 'end_challenge') return this._handleEndChallenge(args.reason);
+    if (name === 'advance_to_next_challenge') return this._handleAdvanceToNextChallenge();
+    return { status: 'ignored' };
+  }
+
+  // A new challenge (or the first one): fresh session, kick-off text.
+  async _openSession() {
+    this._turnAudioS = 0;
+    this._dropTurnAudio = false;
+    this._pendingGoAway = false;
+    this._kickoffPending = true;
+    const session = this._createSession(null);
+    this._session = session;
     console.log('GeminiDrill: connecting...');
-    await this._session.connect(prompt);
-    console.log('GeminiDrill: connected, starting capture...');
-    await this._capture.start();
-    this._capture.onChunk = (pcm) => this._onMicChunk(pcm);
-    if (this.state.awaitingAdvance) {
-      this._session.sendText('We are waiting after the recap. Briefly remind the user to say ready when they want the next challenge.');
-    } else {
-      this._session.sendText('Start the drill. Announce the stem and letter.');
+    await withTimeout(session.connect(this._prompt()), CONNECT_TIMEOUT_MS);
+    // The mic stays open across challenges and reconnects; open it once.
+    if (!this._capture) {
+      this._capture = new AudioCapture();
+      await this._capture.start();
+      this._capture.onChunk = (pcm) => this._onMicChunk(pcm);
     }
-    console.log('GeminiDrill: session fully open');
+    this._sendKickoff(session);
+    this._log('conn', `session open: ${this.state.promptText}`);
     this._emitUiUpdate({ statusText: 'Listening…' });
   }
 
+  _sendKickoff(session) {
+    this._kickoffPending = false;
+    if (this.state.awaitingAdvance) {
+      session.sendText('We are waiting after the recap. Briefly remind the user to say ready when they want the next challenge.');
+    } else {
+      session.sendText('Start the drill. Announce the stem and letter.');
+    }
+  }
+
+  // Replace a dropped or expiring connection without restarting the challenge.
+  async _reconnect(reason) {
+    if (this._reconnecting || this._stopped) return;
+    this._reconnecting = true;
+    const old = this._session;
+    const handle = old?.resumeHandle || null;
+    this._session = null;            // mic chunks are dropped until the new session is up
+    if (old) { old.onDisconnect = null; old.onGoAway = null; old.disconnect(); }
+    this._emitUiUpdate({ statusText: 'Reconnecting…' });
+
+    for (let i = 0; i < RECONNECT_PLAN.length && !this._stopped; i++) {
+      const step = RECONNECT_PLAN[i];
+      if (step.resume && !handle) continue;
+      if (step.delayMs) await sleep(step.delayMs);
+      if (this._stopped) break;
+      const useHandle = step.resume ? handle : null;
+      const session = this._createSession(useHandle);
+      this._session = session;      // so its handlers count as live once connected
+      try {
+        await withTimeout(session.connect(this._prompt()), CONNECT_TIMEOUT_MS);
+        if (this._stopped || this._session !== session) { session.onDisconnect = null; session.disconnect(); break; }
+        this._turnAudioS = 0;
+        this._dropTurnAudio = false;
+        this._replyOpen = false;
+        this._log('conn', `${useHandle ? 'resumed' : 'reconnected with a fresh session'} after ${reason}`);
+        // A challenge whose first session never came up still needs announcing.
+        if (this._kickoffPending) this._sendKickoff(session);
+        this._emitUiUpdate({ statusText: 'Listening…' });
+        this._reconnecting = false;
+        return;
+      } catch (err) {
+        session.onDisconnect = null;
+        session.onGoAway = null;
+        session.disconnect();
+        if (this._session === session) this._session = null;
+        this._log('conn', `reconnect attempt ${i + 1} failed: ${err.message}`);
+      }
+    }
+    this._reconnecting = false;
+    if (!this._stopped) this.onFallbackToOffline?.();
+  }
+
   _closeSession() {
-    this._capture?.stop();
-    this._capture = null;
-    if (this._session) this._session.onDisconnect = null;
-    this._session?.disconnect();
+    const s = this._session;
     this._session = null;
+    if (s) { s.onDisconnect = null; s.onGoAway = null; s.disconnect(); }
   }
 
   _emitUiUpdate(update) {
@@ -264,6 +428,10 @@ export class GeminiDrill {
     return this._userChunks.filter((c) => c.t >= from).map((c) => c.text).join(' ').trim();
   }
 
+  _inEchoWindow() {
+    return performance.now() - (this._lastPlayingAt + this._tailMs) <= ECHO_WINDOW_MS;
+  }
+
   // Decide whether a tool call that claims a guess is really echo. Every call in one socket
   // message sees the same transcript; it is marked judged once that message is handled.
   _guessLooksLikeEcho(tool) {
@@ -271,13 +439,11 @@ export class GeminiDrill {
     const msSinceReopen = Math.round(now - (this._lastPlayingAt + this._tailMs));
     const text = this._userTextSinceReopen();
     let echo = false;
-    if (msSinceReopen <= ECHO_WINDOW_MS) {
+    if (this._inEchoWindow()) {
       echo = !text || normWord(text).length < MIN_GUESS_LETTERS || this._isEchoFragment(text);
     }
-    const entry = { tool, msSinceReopen, transcript: text, echo };
-    this.log.push(entry);
-    if (this.log.length > 40) this.log.shift();
-    console.log('GeminiDrill: guess check', entry);
+    console.log('GeminiDrill: guess check', { tool, msSinceReopen, transcript: text, echo });
+    this._log('guard', `${echo ? 'ECHO, ignored' : 'ok'}: ${tool}, ${msSinceReopen} ms after mic reopened, transcript "${text}"`);
     setTimeout(() => { this._consumedAt = Math.max(this._consumedAt, now); }, 0);
     return echo;
   }
@@ -331,10 +497,9 @@ export class GeminiDrill {
     setTimeout(() => {
       this._nextChallenge().catch((err) => {
         this._advancing = false;
-        this._emitUiUpdate({
-          statusText: `Connection error: ${err.message}`,
-          clearHeard: true,
-        });
+        this._log('conn', `next challenge failed: ${err.message}`);
+        // The state has already moved on; reconnecting announces the new challenge.
+        this._reconnect('next challenge failed');
       });
     }, 0);
     return { status: 'ok', advancing: true };
@@ -395,6 +560,9 @@ export class GeminiDrill {
   }
 
   doHint() {
+    this._resetIdle();
+    // Mid-reconnect there's no session to speak the hint; don't advance the hint state.
+    if (this._reconnecting || !this._session) return;
     if (this.state.awaitingAdvance) {
       this._session?.sendText('We are still waiting after the recap. Briefly remind the user to say ready when they want the next challenge.');
       return;
@@ -402,11 +570,14 @@ export class GeminiDrill {
 
     const hintResult = this._requestHint();
     if (!hintResult || hintResult.status !== 'ok') return;
+    this._log('tool', `hint button -> ${hintResult.kind}`);
     this._session?.sendText(`The user pressed the hint button. This is not a guess: do not call any tool. Say exactly this and nothing else: "${hintResult.spokenText}"`);
   }
 
   async doSkip() {
-    if (this.state.awaitingAdvance) return;
+    this._resetIdle();
+    if (this.state.awaitingAdvance || this._reconnecting) return;
+    this._log('tool', 'skip button');
     this._handleAdvanceToNextChallenge(true);
   }
 }

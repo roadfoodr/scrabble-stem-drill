@@ -8,10 +8,12 @@ const query = new URLSearchParams(location.search);
 
 // Tuning overrides: ?tail=ms (mic mute after Gemini stops), ?vad=ms (silence that ends
 // the user's turn), ?eos=low|high (end-of-speech sensitivity), ?nointerrupt=1 (Gemini
-// ignores speech that starts while it is still generating).
+// ignores speech that starts while it is still generating), ?idle=seconds (quiet time
+// before pausing; default 240, 0 turns it off).
 const num = (k) => (query.get(k) && Number.isFinite(+query.get(k)) ? +query.get(k) : undefined);
 const DRILL_OPTIONS = {
   tailMs: num('tail'),
+  idleMs: num('idle') === undefined ? undefined : num('idle') * 1000,
   silenceMs: num('vad'),
   endSensitivity: query.get('eos') || undefined,
   noInterruption: query.get('nointerrupt') === '1',
@@ -227,20 +229,55 @@ function showProgress() {
   }
 }
 
-// --- Gemini mode ---
-async function startGemini() {
-  drillState = new DrillState();
-  drillState.buildQueue();
-  drillState.loadPrompt(0);
+// --- Screen wake lock (keeps the phone from locking mid-drill, which would pause it) ---
+let wakeLock = null;
+async function holdWakeLock() {
+  try {
+    if ('wakeLock' in navigator && !wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    }
+  } catch {}
+}
+function releaseWakeLock() {
+  try { wakeLock?.release(); } catch {}
+  wakeLock = null;
+}
 
-  geminiDrill = new GeminiDrill(drillState, WORKER_URL, DRILL_OPTIONS);
-  geminiDrill.onUiUpdate = applyGeminiUiUpdate;
-  geminiDrill.onFallbackToOffline = () => {
+// --- Debug panel (?debug=1): what Gemini heard and said, tool calls, echo guard, connection ---
+const DEBUG = query.has('debug');
+function renderDebug(entries) {
+  $('debugLog').textContent = entries.slice(-20).map((e) => `${e.at.padStart(5)} ${e.kind.padEnd(6)} ${e.text.trim()}`).join('\n');
+}
+
+// --- Gemini mode ---
+function createGeminiDrill() {
+  const drill = new GeminiDrill(drillState, WORKER_URL, DRILL_OPTIONS);
+  drill.onUiUpdate = applyGeminiUiUpdate;
+  drill.onFallbackToOffline = () => {
     clearHeardGuess();
     showStatus('Gemini disconnected. Switching to offline mode.');
     cleanupGemini();
     startOffline();
   };
+  drill.onIdle = () => {
+    if (mode === 'gemini') pause('Paused after a few quiet minutes. Tap Resume to continue.');
+  };
+  if (DEBUG) {
+    $('debugCard').hidden = false;
+    drill.onLog = renderDebug;
+  }
+  window.__drill = drill;   // debugging hook
+  return drill;
+}
+
+async function startGemini() {
+  drillState = new DrillState();
+  drillState.buildQueue();
+  drillState.loadPrompt(0);
+
+  holdWakeLock();
+  geminiDrill = createGeminiDrill();
 
   showStatus('Initializing…');
   $('prompt').textContent = drillState.promptText;
@@ -286,16 +323,17 @@ function cleanupOffline() {
 }
 
 // --- Pause / Resume ---
-function pause() {
+function pause(message = 'Paused. Tap Resume to continue.') {
   snapshot = drillState?.serialize() || null;
   if (mode === 'gemini') {
     cleanupGemini();
   } else if (mode === 'offline') {
     cleanupOffline();
   }
+  releaseWakeLock();
   setMode('paused');
   clearHeardGuess();
-  showStatus('Paused. Tap Resume to continue.');
+  showStatus(message);
 }
 
 async function resume() {
@@ -307,14 +345,8 @@ async function resume() {
   }
   refreshDrillUi();
 
-  geminiDrill = new GeminiDrill(drillState, WORKER_URL, DRILL_OPTIONS);
-  geminiDrill.onUiUpdate = applyGeminiUiUpdate;
-  geminiDrill.onFallbackToOffline = () => {
-    clearHeardGuess();
-    showStatus('Disconnected. Switching to offline.');
-    cleanupGemini();
-    startOffline();
-  };
+  holdWakeLock();
+  geminiDrill = createGeminiDrill();
 
   try {
     await geminiDrill.start();
@@ -360,6 +392,14 @@ $('btnSkip').addEventListener('click', () => {
     geminiDrill?.doSkip();
   } else if (mode === 'offline') {
     offline?.doSkip();
+  }
+});
+
+// The phone locked or the app went to the background: pause rather than stream to a
+// session the user can't hear (iOS suspends the audio anyway).
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && (mode === 'gemini' || mode === 'offline')) {
+    pause('Paused while the app was in the background. Tap Resume to continue.');
   }
 });
 

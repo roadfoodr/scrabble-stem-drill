@@ -14,6 +14,13 @@ async function normalizeData(data) {
   return String(data);
 }
 
+// Close a socket with the given code if it can be sent, else 1000; never throw.
+function safeClose(ws, code, reason) {
+  const reasonText = String(reason || '').slice(0, 120);
+  try { ws.close(code, reasonText); return; } catch {}
+  try { ws.close(1000, reasonText); } catch {}
+}
+
 export async function onRequest(context) {
   const { request, env, waitUntil } = context;
   console.log('[ws] request start', {
@@ -88,11 +95,17 @@ export async function onRequest(context) {
 
     server.addEventListener('close', (e) => {
       console.log('[ws] client close', { code: e.code, reason: e.reason });
-      try { gemini.close(e.code, e.reason); } catch {}
+      // Close upstream, and answer the client's close so its socket finishes closing. A
+      // reserved code (1005 "no code", 1006) can't be sent on, and close() throws on it; that
+      // used to leave the Gemini session attached, so a resume was refused as
+      // "already connected to an existing client".
+      safeClose(gemini, e.code, e.reason);
+      safeClose(server, e.code, e.reason);
     });
     gemini.addEventListener('close', (e) => {
       console.log('[ws] gemini close', { code: e.code, reason: e.reason });
-      try { server.close(e.code, e.reason); } catch {}
+      safeClose(server, e.code, e.reason);
+      safeClose(gemini, e.code, e.reason);
     });
 
     return new Response(null, { status: 101, webSocket: client });

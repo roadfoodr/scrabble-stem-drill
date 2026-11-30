@@ -18,18 +18,25 @@ export class GeminiSession {
     this._ws = null;
     this._setupResolve = null;
     this._setupReject = null;
+    // Latest handle for resuming this session on a new connection (Live API session
+    // resumption; handles stay valid for about 2 hours).
+    this.resumeHandle = options.resumeHandle || null;
+    this._ready = false;
 
     this.onAudio = null;       // (base64: string) => void; '' means flush playback
     this.onText = null;        // (text: string) => void
     this.onToolCall = null;    // (name: string, args: object) => object
     this.onTranscript = null;  // ({ who: 'user' | 'model', text }) => void
     this.onTurnComplete = null; // () => void
+    this.onGoAway = null;      // (timeLeft) => void; server will close this connection soon
+    this.onBeforeToolCalls = null; // async (functionCalls) => void; may delay the batch
     this.onError = null;       // (error: Error) => void
     this.onDisconnect = null;  // (info?: { code: number, reason: string, wasClean: boolean }) => void
   }
 
+  // Open and past setupComplete: nothing may be sent before setup finishes.
   get connected() {
-    return this._ws?.readyState === WebSocket.OPEN;
+    return this._ready && this._ws?.readyState === WebSocket.OPEN;
   }
 
   connect(systemPrompt) {
@@ -122,6 +129,10 @@ export class GeminiSession {
           },
         },
         realtimeInputConfig: this._realtimeInputConfig(),
+        // Resumable sessions survive a dropped socket or a server goAway; compression lifts
+        // the ~15-minute audio session limit for a long challenge.
+        sessionResumption: this.resumeHandle ? { handle: this.resumeHandle } : {},
+        contextWindowCompression: { slidingWindow: {} },
         inputAudioTranscription: {},
         outputAudioTranscription: {},
         systemInstruction: {
@@ -199,6 +210,7 @@ export class GeminiSession {
     // Setup complete
     if (msg.setupComplete) {
       console.log('[GeminiSession] setupComplete');
+      this._ready = true;
       if (this._setupResolve) {
         this._setupResolve();
         this._setupResolve = null;
@@ -234,41 +246,53 @@ export class GeminiSession {
 
     // Tool calls (function calling)
     if (msg.toolCall?.functionCalls) {
-      for (const fc of msg.toolCall.functionCalls) {
-        console.log('[GeminiSession] toolCall', {
-          name: fc.name,
-          id: fc.id,
-          args: fc.args || {},
-        });
-        let toolResult = { status: 'ok' };
-        try {
-          toolResult = this.onToolCall?.(fc.name, fc.args || {}) || { status: 'ok' };
-        } catch (error) {
-          toolResult = {
-            status: 'error',
-            message: error instanceof Error ? error.message : String(error),
-          };
-        }
-        // Send tool response so Gemini can continue
-        const toolResponse = {
-          toolResponse: {
-            functionResponses: [{
-              id: fc.id,
-              name: fc.name,
-              response: toolResult,
-            }],
-          },
-        };
-        console.log('[GeminiSession] send toolResponse', toolResponse.toolResponse.functionResponses[0]);
-        this._ws?.send(JSON.stringify({
-          toolResponse: toolResponse.toolResponse,
-        }));
-      }
+      this._handleToolCalls(msg.toolCall.functionCalls);
     }
 
-    // Go away -- server wants us to disconnect
+    if (msg.sessionResumptionUpdate) {
+      const u = msg.sessionResumptionUpdate;
+      if (u.resumable && u.newHandle) this.resumeHandle = u.newHandle;
+    }
+
+    // Go away -- the server will close this connection soon.
     if (msg.goAway) {
-      this.disconnect();
+      console.log('[GeminiSession] goAway', msg.goAway);
+      if (this.onGoAway) this.onGoAway(msg.goAway.timeLeft);
+      else this.disconnect();
+    }
+  }
+
+  // The caller may hold a batch briefly (onBeforeToolCalls returns a promise), e.g. to let
+  // a transcript that Gemini sends after its tool call arrive; other messages keep flowing.
+  // The calls in one batch are then answered together, in order.
+  async _handleToolCalls(functionCalls) {
+    try { await this.onBeforeToolCalls?.(functionCalls); } catch {}
+    // Answer the whole batch synchronously, so every call in it sees the same app state.
+    for (const fc of functionCalls) {
+      console.log('[GeminiSession] toolCall', {
+        name: fc.name,
+        id: fc.id,
+        args: fc.args || {},
+      });
+      let toolResult = { status: 'ok' };
+      try {
+        toolResult = this.onToolCall?.(fc.name, fc.args || {}) || { status: 'ok' };
+      } catch (error) {
+        toolResult = {
+          status: 'error',
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
+      // Send tool response so Gemini can continue
+      this._ws?.send(JSON.stringify({
+        toolResponse: {
+          functionResponses: [{
+            id: fc.id,
+            name: fc.name,
+            response: toolResult,
+          }],
+        },
+      }));
     }
   }
 
@@ -297,7 +321,8 @@ export class GeminiSession {
 
   disconnect() {
     if (this._ws) {
-      try { this._ws.close(); } catch {}
+      // An explicit 1000 so the proxy can pass the close on to Gemini.
+      try { this._ws.close(1000, 'client'); } catch {}
       this._ws = null;
     }
   }

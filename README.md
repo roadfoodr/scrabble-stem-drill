@@ -41,6 +41,27 @@ Gemini handles the conversation; the client owns the game.
 - **Gemini listens and talks.** It recognizes obscure Scrabble words in the context of the target list and gives spoken feedback, hints, and recaps.
 - **The client is authoritative.** Gemini reports what it heard through tool calls (`mark_word_found`, `report_incorrect_guess`, `request_hint`, `end_challenge`, `advance_to_next_challenge`). `DrillState` validates each word, generates hints, and decides when a challenge ends, and the tool responses tell Gemini what to say.
 
+### Speaker echo (car audio)
+
+- **Half-duplex mic.** While Gemini's reply is queued or playing, plus 450 ms, the mic sends silence instead of audio, so Gemini doesn't hear and score its own words. You can't talk over a reply; the Hint and Skip buttons still work.
+- **Echo guard.** If the speaker delay is longer than that tail, the end of a reply leaks back in. A guess that arrives within 3 s of the mic reopening is checked against Gemini's transcript of what you said; scraps ("es", "left") are ignored silently.
+- **Runaway replies** are cut after 25 s of audio.
+
+### Connection and phone behaviour
+
+- **Reconnect.** A dropped socket or a server goAway resumes the Gemini session (session resumption), or opens a fresh one from the drill state. Offline mode is the last resort.
+- **Screen wake lock** while drilling; **pauses** when the app goes to the background and after 4 quiet minutes ("Pausing. Tap resume when you're back.").
+
+### URL options
+
+| Option | Effect |
+|---|---|
+| `?debug=1` | On-screen log: what Gemini heard and said, tool calls, echo-guard decisions, connection events. `window.__drill` is the live controller. |
+| `?tail=ms` | Mic mute after a reply ends (default 450). Raise it if the app still hears itself. |
+| `?vad=ms`, `?eos=low` or `?eos=high` | Gemini's end-of-speech silence and sensitivity (default: Gemini's own). |
+| `?idle=seconds` | Quiet time before pausing (default 240, `0` turns it off). |
+| `?nointerrupt=1` | Gemini ignores speech that starts while it is still generating. |
+
 See [PLANNING/development-recap.md](PLANNING/development-recap.md) for the full design and history.
 
 ## Setup
@@ -61,18 +82,22 @@ debug/
   ws-debug.html         Local text-only WS debug page
   ws-debug.js           Text-only WebSocket probe UI
 js/
-  main.js               Mode switching, pause/resume, UI rendering
-  gemini-drill.js       Gemini mode controller (per-challenge sessions, tool handlers)
-  gemini-session.js     WebSocket + Gemini Live protocol, tool declarations
+  main.js               Mode switching, pause/resume, wake lock, idle/background pause, debug panel
+  gemini-drill.js       Gemini mode controller (sessions, reconnect, mic gate, echo guard, tool handlers)
+  gemini-session.js     WebSocket + Gemini Live protocol, tool declarations, session resumption
   system-prompt.js      Per-challenge Gemini prompt builder
+  guess-check.js        Rack-anagram check and the text Gemini is told to speak
   state.js              DrillState: queue, validation, hints, recap, save/restore
   data.js               Stem/letter/word data
-  audio-capture.js      Mic -> PCM 16kHz
+  audio-context.js      One shared AudioContext, unlocked in the Start tap
+  audio-capture.js      Mic -> PCM 16kHz (echo cancellation on)
   audio-playback.js     PCM 24kHz -> speaker
   offline-fallback.js   Native Web Speech fallback
   fuzzy-match.js        Levenshtein matching (offline)
 functions/
   ws.js                 Cloudflare Pages Function (WS proxy)
+tests/
+  guess-check.test.mjs  node --test tests/guess-check.test.mjs
 archived/
   word-drill.html       Original v1 prototype (reference)
 PLANNING/               Design recap, deployment and debug guides
@@ -81,7 +106,7 @@ PLANNING/               Design recap, deployment and debug guides
 
 ## Offline mode
 
-If Gemini fails to connect or disconnects, the app switches to native browser speech APIs, keeping your progress. Offline mode uses the same hints, recap, and "ready" flow, plus:
+If Gemini fails to connect, or disconnects and can't reconnect, the app switches to native browser speech APIs, keeping your progress. Offline mode uses the same hints, recap, and "ready" flow, plus:
 - Automatic mic re-open after each response (no button taps)
 - Fuzzy matching against the known word set (Levenshtein distance <= 2)
 - Batch input parsing (say multiple words, each evaluated independently)
