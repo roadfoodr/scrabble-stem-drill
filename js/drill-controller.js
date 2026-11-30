@@ -2,7 +2,7 @@
 // interfaces (see js/providers/index.js), never to a vendor. No DOM access, so Node tests
 // can drive it with fake providers.
 import * as R from './replies.js';
-import { classify, normalize, tokenize, isAdvanceConfirmation } from './utterance.js';
+import { classify, normalize, tokenize, isAdvanceConfirmation, isRackAnagram } from './utterance.js';
 
 const DEFAULTS = {
   tailMs: 450,          // keep the mic gated this long after playback ends (speaker / Bluetooth delay)
@@ -269,7 +269,7 @@ export class DrillController {
         return this._applyGuesses(c, text);
       case 'miss':
         this._ui({ heardText: c.unmatched.join(', ') });
-        return this._speak(R.notInSet());
+        return this._speak(c.anagrams.length ? R.notInSetWords(c.anagrams) : R.misheard(c.unmatched[0]));
       case 'chat':
         return this._chat(text);
       default:
@@ -293,7 +293,9 @@ export class DrillController {
       return this._endChallenge('complete', lead);
     }
     if (got.length && dup.length) return this._speak(R.mixed(got, dup, s.remainingCount));
-    if (got.length) return this._speak(R.correct(got, s.remainingCount));
+    // Wrong anagrams said in the same breath ("seating and staired") get called out too.
+    const wrong = c.unmatched.filter((w) => isRackAnagram(w, s.current.targets));
+    if (got.length) return this._speak(R.correct(got, s.remainingCount, wrong));
     return this._speak(R.duplicate(dup));
   }
 

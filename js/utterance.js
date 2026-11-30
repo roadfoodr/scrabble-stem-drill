@@ -82,7 +82,7 @@ function expandLetterRun(tokens, i) {
 
 // Unique-best fuzzy match. Targets within a challenge are anagrams, often within
 // edit distance 2 of each other, so a match must beat every other target.
-function fuzzy(fragment, targets) {
+function fuzzyMatch(fragment, targets) {
   if (fragment.length < 5) return null;
   let best = null, bestD = Infinity, secondD = Infinity;
   for (const w of targets) {
@@ -97,13 +97,26 @@ function fuzzy(fragment, targets) {
   return best;
 }
 
+const sortLetters = (w) => w.split('').sort().join('');
+
+// True if `word` uses exactly the challenge's seven tiles (the letters every target shares).
+export function isRackAnagram(word, targets) {
+  const first = targets[Symbol.iterator]().next().value;
+  return !!first && word.length === first.length && sortLetters(word) === sortLetters(first);
+}
+
 // Parse a transcript into guesses against the current challenge.
 //   targets: iterable of upper-case target words (all of them, found or not)
 //   found:   Set of words already found
 // Returns { matches: [{ word, heard, status: 'correct'|'duplicate', how }], unmatched: [string] }
+//
+// An anagram of the rack that isn't a target (STAIRED in SATIRE+D, a phony, a word from
+// another lexicon) is a deliberate wrong answer, never a mishearing: it must not be fuzzily
+// credited as a neighbouring target (STAIRED -> STAIDER is only two edits).
 export function matchGuesses(norm, targets, found) {
   const targetList = Array.from(targets);
   const targetSet = new Set(targetList);
+  const fuzzy = (frag) => (isRackAnagram(frag, targetList) ? null : fuzzyMatch(frag, targetList));
   const toks = tokenize(norm);
   const matches = [];
   const unmatched = [];
@@ -134,7 +147,7 @@ export function matchGuesses(norm, targets, found) {
     if (run.word.length >= 2) {
       i = run.next;
       if (targetSet.has(run.word)) { record(run.word, run.word, 'spelled'); continue; }
-      const f = run.word.length >= 6 ? fuzzy(run.word, targetList) : null;
+      const f = run.word.length >= 6 ? fuzzy(run.word) : null;
       if (f) { record(f, run.word, 'spelled-fuzzy'); continue; }
       if (run.word.length >= 5) unmatched.push(run.word);
       continue;
@@ -143,7 +156,7 @@ export function matchGuesses(norm, targets, found) {
     if (targetSet.has(t)) { record(t, t, 'exact'); i++; continue; }
     if (COMMON.has(t)) { i++; continue; }
 
-    const f1 = fuzzy(t, targetList);
+    const f1 = fuzzy(t);
     if (f1) { record(f1, t, 'fuzzy'); i++; continue; }
 
     // Fuzzy on two joined tokens ("in gate" -> INGATES, "a nestry" -> ANESTRI), unless the
@@ -151,7 +164,7 @@ export function matchGuesses(norm, targets, found) {
     if (i + 1 < toks.length && !targetSet.has(toks[i + 1])) {
       const pair = t + toks[i + 1];
       if (pair.length >= 6 && pair.length <= 9) {
-        const f2 = fuzzy(pair, targetList);
+        const f2 = fuzzy(pair);
         if (f2) { record(f2, `${t} ${toks[i + 1]}`, 'fuzzy-joined'); i += 2; continue; }
       }
     }
@@ -184,6 +197,8 @@ export function classify(text, { targets, found }) {
   // Spelled letters don't make an utterance conversational: count word tokens only.
   const wordToks = toks.filter((t) => t.length >= 2 && !LETTER_NAMES[t]).length;
   if (question || wordToks >= 4) return { type: 'chat', norm };
-  if (unmatched.length) return { type: 'miss', unmatched, norm };
+  // A miss is either a rack anagram that isn't in the set (a real wrong answer) or, more
+  // often, something the recognizer turned into a different word (wrong length or letters).
+  if (unmatched.length) return { type: 'miss', unmatched, anagrams: unmatched.filter((w) => isRackAnagram(w, targets)), norm };
   return { type: 'noise', norm };
 }

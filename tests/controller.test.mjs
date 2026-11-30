@@ -179,3 +179,21 @@ test('a command after a guess is still obeyed, in order', async () => {
   assert.match(tts.spoken.at(-1), /^One starts with/);
   c.stop();
 });
+
+test('wrong anagram vs mishearing get different replies', async () => {
+  const { stt, tts, c, state } = setup();
+  state.queue = [{ stem: 'SATIRE', letter: 'D' }];
+  state.loadPrompt(0);
+  await c.start();
+  stt.say('staired');
+  await settle(c);
+  assert.equal(tts.spoken.at(-1), 'Staired: not in this set.');
+  stt.say('staid');
+  await settle(c);
+  assert.equal(tts.spoken.at(-1), 'I heard staid. Say it again or spell it.');
+  stt.say('tirades and staired');
+  await settle(c);
+  assert.equal(tts.spoken.at(-1), 'Tirades. Staired: not in this set. Six left.');
+  assert.equal(state.foundCount, 1);
+  c.stop();
+});

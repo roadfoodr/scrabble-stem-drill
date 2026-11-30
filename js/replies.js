@@ -32,8 +32,9 @@ export function prompt(stem, letter) {
   return `${cap(say(stem))} plus ${letter}. Tell me all the bingos.`;
 }
 
-export function correct(words, remaining) {
-  return `${cap(list(words))}. ${leftPhrase(remaining)}`;
+export function correct(words, remaining, wrong = []) {
+  const no = wrong.length ? ` ${notInSetWords(wrong)}` : '';
+  return `${cap(list(words))}.${no} ${leftPhrase(remaining)}`;
 }
 
 export function duplicate(words) {
@@ -46,6 +47,17 @@ export function mixed(correctWords, dupWords, remaining) {
 
 export function notInSet() {
   return 'Not in this set.';
+}
+
+// A real anagram of the rack that isn't valid here.
+export function notInSetWords(words) {
+  return `${cap(list(words))}: not in this set.`;
+}
+
+// The recognizer produced a word that can't be an answer (wrong length or letters), so it
+// most likely misheard. Say what it heard so the player knows to repeat or spell it.
+export function misheard(word) {
+  return `I heard ${say(word)}. Say it again or spell it.`;
 }
 
 export function didntCatch() {

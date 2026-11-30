@@ -62,3 +62,16 @@ test('hint synonyms that recognize more reliably than a lone "hint"', () => {
   for (const t of ['clue', 'help', 'give me a clue', 'hints please']) assert.equal(classify(t, ctx).command, 'hint', t);
   assert.notEqual(classify('end', ctx).command, 'hint');
 });
+
+test('a rack anagram that is not a target is never fuzzily credited', () => {
+  const D = new Set(DATA.SATIRE.D);               // has STAIDER, not STAIRED
+  assert.deepEqual(words('staired', D), []);
+  const c = classify('staired', { targets: D, found: none });
+  assert.equal(c.type, 'miss');
+  assert.deepEqual(c.anagrams, ['STAIRED']);
+  assert.deepEqual(words('staider', D), ['STAIDER']);
+  assert.deepEqual(words('s t a i r e d', D), []); // spelled phony, same rule
+  const m = classify('staid', { targets: D, found: none });
+  assert.equal(m.type, 'miss');
+  assert.deepEqual(m.anagrams, [], 'a 5-letter word is a mishearing, not a wrong anagram');
+});
