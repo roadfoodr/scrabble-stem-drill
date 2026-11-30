@@ -6,8 +6,9 @@
 import { AudioCapture } from '../audio-capture.js';
 
 export class DeepgramStt {
-  constructor({ model = 'nova3', url = null } = {}) {
+  constructor({ model = 'nova3', url = null, endpointing = null } = {}) {
     this.model = model;
+    this._endpointing = endpointing;
     this.label = model === 'nova3' ? 'Deepgram Nova-3' : 'Deepgram Flux';
     this._url = url || `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/stt`;
     this.onTranscript = null;
@@ -34,6 +35,7 @@ export class DeepgramStt {
   _connect() {
     return new Promise((resolve, reject) => {
       const q = new URLSearchParams({ model: this.model });
+      if (this._endpointing) q.set('endpointing', this._endpointing);
       for (const k of this._keyterms) q.append('keyterm', k);
       const ws = new WebSocket(`${this._url}?${q}`);
       ws.binaryType = 'arraybuffer';

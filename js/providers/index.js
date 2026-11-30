@@ -9,7 +9,8 @@ import { RemoteTts } from './remote-tts.js';
 import { WebSpeechTts } from './webspeech-tts.js';
 import { AnthropicChat } from './anthropic-chat.js';
 
-export const DEFAULTS = { stt: 'deepgram', sttmodel: 'nova3', tts: 'deepgram', voice: '', chat: 'anthropic' };
+//   &endpointing=600   (Nova-3 pause, ms, that ends an utterance; 300-1500)
+export const DEFAULTS = { stt: 'deepgram', sttmodel: 'nova3', endpointing: '', tts: 'deepgram', voice: '', chat: 'anthropic' };
 
 export function readConfig(search = location.search) {
   const q = new URLSearchParams(search);
@@ -22,7 +23,7 @@ export function createStt(cfg) {
   switch (cfg.stt) {
     case 'webspeech': return new WebSpeechStt();
     case 'inject': return new InjectStt();
-    default: return new DeepgramStt({ model: cfg.sttmodel === 'flux' ? 'flux' : 'nova3' });
+    default: return new DeepgramStt({ model: cfg.sttmodel === 'flux' ? 'flux' : 'nova3', endpointing: cfg.endpointing || null });
   }
 }
 

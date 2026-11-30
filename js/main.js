@@ -198,6 +198,13 @@ async function startController() {
   controller.onProviders = (info) => { providerInfo = info; renderProviderPill(); };
   controller.onIdle = () => { if (mode === 'running') pause('Paused after a few quiet minutes. Tap Resume to continue.'); };
   window.__drill = controller;  // debugging hook
+  if (new URLSearchParams(location.search).has('debug')) {
+    const pre = $('debugLog');
+    $('debugCard').hidden = false;
+    controller.onLog = (entries) => {
+      pre.textContent = entries.slice(-15).map((e) => `${e.at} ${e.kind.padEnd(12)} ${e.text}`).join('\n');
+    };
+  }
   setMode('running');
   refreshDrillUi();
   await controller.start();

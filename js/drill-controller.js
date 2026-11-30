@@ -34,6 +34,8 @@ export class DrillController {
     this._history = [];
     this._idleTimer = null;
     this._degraded = false;
+    this.log = [];
+    this.onLog = null;        // (entries) => void
   }
 
   // ---------- lifecycle ----------
@@ -81,7 +83,9 @@ export class DrillController {
         if (text && !this._speaking) this._ui({ heardText: text, interim: true });
         return;
       }
-      if (this._isEcho(text)) return;
+      const echo = this._isEcho(text);
+      this._log(echo ? 'echo-dropped' : 'heard', text);
+      if (echo) return;
       this._resetIdle();
       this._enqueue(() => this._handle(text));
     };
@@ -146,6 +150,7 @@ export class DrillController {
 
   async _speak(text) {
     if (!text || !this._active) return;
+    this._log('said', text);
     this._speaking++;
     this.stt.pause();
     try {
@@ -352,6 +357,13 @@ export class DrillController {
   // ---------- UI ----------
 
   _ui(update) { this.onUi?.(update); }
+
+  // Last 40 events, for ?debug=1 and field bug reports.
+  _log(kind, text) {
+    this.log.push({ at: new Date().toLocaleTimeString(), kind, text });
+    if (this.log.length > 40) this.log.shift();
+    this.onLog?.(this.log);
+  }
 
   _emitProviders() {
     this.onProviders?.({

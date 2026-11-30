@@ -9,7 +9,7 @@ const UPSTREAM = {
     url: 'https://api.deepgram.com/v1/listen',
     params: {
       model: 'nova-3', encoding: 'linear16', sample_rate: '16000', channels: '1',
-      interim_results: 'true', endpointing: '400', utterance_end_ms: '1000',
+      interim_results: 'true', endpointing: '600', utterance_end_ms: '1000',
       punctuate: 'false', smart_format: 'false',
     },
     controls: new Set(['Configure', 'CloseStream', 'KeepAlive', 'Finalize']),
@@ -43,6 +43,9 @@ export async function onRequest({ request, env, waitUntil }) {
   const reqUrl = new URL(request.url);
   const cfg = UPSTREAM[reqUrl.searchParams.get('model')] || UPSTREAM.nova3;
   const q = new URLSearchParams(cfg.params);
+  // Nova-3 only: how long a pause ends an utterance (tunable for the car, 300-1500 ms).
+  const ep = Number(reqUrl.searchParams.get('endpointing'));
+  if (cfg === UPSTREAM.nova3 && ep >= 300 && ep <= 1500) q.set('endpointing', String(Math.round(ep)));
   for (const k of cleanKeyterms(reqUrl.searchParams.getAll('keyterm'))) q.append('keyterm', k);
 
   let upstreamResp;
