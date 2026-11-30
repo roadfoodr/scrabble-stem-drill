@@ -14,7 +14,7 @@ const btnSend = $('btnSend');
 const btnClose = $('btnClose');
 const btnClear = $('btnClear');
 
-const MODEL = 'models/gemini-3.1-flash-live-preview';
+const MODEL = 'models/gemini-3.8-live';
 
 let ws = null;
 let setupComplete = false;

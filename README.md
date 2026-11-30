@@ -2,7 +2,7 @@
 
 A voice-interactive drill for competitive Scrabble players. Given a 6-letter stem plus a letter, recall all valid 7-letter bingo words in that bucket -- entirely hands-free.
 
-Powered by [Gemini 3.1 Flash Live](https://ai.google.dev/gemini-api/docs/multimodal-live) for real-time conversational voice, with native Web Speech API fallback for offline use.
+Powered by [Gemini 3.8 Live](https://ai.google.dev/gemini-api/docs/multimodal-live) for real-time conversational voice, with native Web Speech API fallback for offline use.
 
 ## How it works
 
