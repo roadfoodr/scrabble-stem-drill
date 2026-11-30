@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { batchText, checkGuess, recapText, soundsLikeEnding, spoken } from '../js/guess-check.js';
+import { batchText, checkGuess, overCredited, recapText, soundsLikeEnding, spoken } from '../js/guess-check.js';
 import { DATA } from '../js/data.js';
 
 const D = new Set(DATA.SATIRE.D);   // has STAIDER, not STAIRED
@@ -39,6 +39,23 @@ test('several guesses in one breath get one reply with one count', () => {
     'Terrain and trainer: already got those.');
   assert.equal(batchText([c('TERRAIN'), { kind: 'notInSet', word: 'RETRAIN' }, { kind: 'misheard', word: 'train' }], 2),
     'Terrain. Retrain: not in this set. I heard train. Say it again or spell it. Two left.');
+});
+
+test('one spoken word credited as two targets keeps only the closest', () => {
+  const T = ['ARTIEST', 'ARTISTE', 'ATTIRES', 'RATITES', 'STRIATE', 'TASTIER', 'TERTIAS'];
+  const g = (word) => ({ word, heard: word });
+  // "artista" is one edit from ARTISTE, two from ARTIEST: ARTIEST is dropped.
+  assert.deepEqual(overCredited([g('ARTIEST'), g('ARTISTE')], 'artista', T), ['ARTIEST']);
+  assert.deepEqual(overCredited([g('ARTIEST'), g('ARTISTE')], 'artiest', T), ['ARTISTE']);
+  // A tie goes to Gemini's order: the later one is dropped.
+  assert.deepEqual(overCredited([g('ATTIRES'), g('RATITES')], 'zzzzzzz', T), ['RATITES']);
+  // Two words said: both stand.
+  assert.deepEqual(overCredited([g('ARTIEST'), g('ARTISTE')], 'artiest and artiste', T), []);
+  // One of the two already found: only one new credit.
+  assert.deepEqual(overCredited([g('ARTIEST'), g('ARTISTE')], 'artista', T, ['ARTISTE']), []);
+  // Spelled letters or no transcript: can't count words, leave it alone.
+  assert.deepEqual(overCredited([g('ARTIEST'), g('ARTISTE')], 'a r t i e s t', T), []);
+  assert.deepEqual(overCredited([g('ARTIEST'), g('ARTISTE')], '', T), []);
 });
 
 test('a challenge only ends on the user\'s own give-up or skip words', () => {

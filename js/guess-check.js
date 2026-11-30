@@ -28,6 +28,43 @@ export function checkGuess(word, heard, targets) {
   return { word: w, rejected: false };
 }
 
+function editDistance(a, b) {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+// Gemini sometimes turns one spoken word into two targets: "artiest" (transcribed "artista")
+// came back as both ARTIEST and ARTISTE, and both were credited. When a batch of guesses
+// would credit more new targets than the user said words, keep the ones closest to the
+// transcript (ties go to Gemini's order) and drop the rest. Some noise is accepted: the
+// closest spelling isn't always the word said ("artista" is nearer ARTISTE).
+// guesses: [{ word, heard }] from mark_word_found calls in one batch.
+// Returns the targets to drop, or [] when the batch is fine (or the transcript is missing
+// or only spelled letters, so the words can't be counted).
+export function overCredited(guesses, transcript, targets, found = []) {
+  const said = String(transcript || '').toUpperCase().split(/[^A-Z]+/).filter((w) => w.length >= 4);
+  if (!said.length) return [];
+  const set = targets instanceof Set ? targets : new Set(targets);
+  const done = new Set(found);
+  const fresh = new Set();
+  for (const g of guesses) {
+    const c = checkGuess(g.word, g.heard, set);
+    if (!c.rejected && set.has(c.word) && !done.has(c.word)) fresh.add(c.word);
+  }
+  if (fresh.size <= said.length) return [];
+  const distance = (w) => Math.min(...said.map((s) => editDistance(w, s)));
+  // Array sort is stable, so equal distances keep Gemini's order.
+  const ranked = [...fresh].sort((a, b) => distance(a) - distance(b));
+  return ranked.slice(said.length);
+}
+
 // Words that mean "end (or skip) this challenge". Gemini once ended a challenge when the
 // user said "inertia", so the app checks the user's own words before ending one.
 const ENDING = /\b(GIVE UP|GIVING UP|I GIVE|FINISH|FINISHED|DONE|MOVE ON|NEXT|SKIP|END|ENOUGH|THATS ALL|THAT IS ALL|STOP|QUIT|PASS|NO MORE|IM OUT)\b/;
@@ -52,7 +89,6 @@ export function list(words) {
   if (w.length === 2) return `${w[0]} and ${w[1]}`;
   return `${w.slice(0, -1).join(', ')}, and ${w[w.length - 1]}`;
 }
-
 export function leftPhrase(n) {
   return n <= 0 ? "That's all of them." : `${cap(num(n))} left.`;
 }

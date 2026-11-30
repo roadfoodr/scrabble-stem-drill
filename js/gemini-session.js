@@ -155,7 +155,7 @@ export class GeminiSession {
             },
             {
               name: 'mark_word_found',
-              description: 'Use this silently for every guess that is, or sounds like, one of the target words. Never say the tool name aloud. The app checks the guess and returns status "correct", "duplicate", "invalid" or "ignored" with a spokenText; say the spokenText and nothing else. Only "correct" counts.',
+              description: 'Use this silently for every guess that is, or sounds like, one of the target words. Never say the tool name aloud. The app checks the guess and returns status "correct", "duplicate", "invalid" or "ignored" with a spokenText; say the spokenText and nothing else. Only "correct" counts. Call it once per word the user said, never several targets for one spoken word.',
               parameters: {
                 type: 'object',
                 properties: {

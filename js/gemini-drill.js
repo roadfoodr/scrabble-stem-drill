@@ -2,7 +2,7 @@ import { GeminiSession } from './gemini-session.js';
 import { AudioCapture } from './audio-capture.js';
 import { AudioPlayback } from './audio-playback.js';
 import { buildChallengePrompt } from './system-prompt.js';
-import { batchText, checkGuess, isRackAnagram, leftPhrase, normWord, recapText, say, soundsLikeEnding, spoken } from './guess-check.js';
+import { batchText, checkGuess, isRackAnagram, leftPhrase, normWord, overCredited, recapText, say, soundsLikeEnding, spoken } from './guess-check.js';
 
 // Half-duplex: while Gemini's reply is queued or playing, plus this tail, the mic sends
 // silence instead of audio. On a car speaker Gemini otherwise hears itself, cuts itself
@@ -211,16 +211,22 @@ export class GeminiDrill {
     // word said right after a reply would look like an empty, echo-only turn.
     session.onBeforeToolCalls = async (calls) => {
       const isGuess = calls.some((c) => c.name === 'mark_word_found' || c.name === 'report_incorrect_guess');
-      // Ending a challenge is checked against the transcript whenever it happens.
+      const credits = calls.filter((c) => c.name === 'mark_word_found');
+      // Ending a challenge, and several credits at once, are checked against the transcript
+      // whenever they happen.
       const isEnd = calls.some((c) => c.name === 'end_challenge');
-      if (this._userTextSinceReopen()) return;
-      if (!isEnd && !(isGuess && this._inEchoWindow())) return;
-      const t0 = performance.now();
-      while (!this._userTextSinceReopen() && performance.now() - t0 < TRANSCRIPT_WAIT_MS) await sleep(50);
-      if (performance.now() - t0 >= 100) this._log('guard', `waited ${Math.round(performance.now() - t0)} ms for the transcript`);
+      if (!this._userTextSinceReopen() && (isEnd || credits.length > 1 || (isGuess && this._inEchoWindow()))) {
+        const t0 = performance.now();
+        while (!this._userTextSinceReopen() && performance.now() - t0 < TRANSCRIPT_WAIT_MS) await sleep(50);
+        if (performance.now() - t0 >= 100) this._log('guard', `waited ${Math.round(performance.now() - t0)} ms for the transcript`);
+      }
+      this._overCredit = this._findOverCredit(credits);
     };
 
-    session.onAfterToolCalls = (calls, results) => this._combineGuessReplies(results);
+    session.onAfterToolCalls = (calls, results) => {
+      this._overCredit = null;
+      this._combineGuessReplies(results);
+    };
 
     session.onToolCall = (name, args) => {
       this._resetIdle();
@@ -385,6 +391,9 @@ export class GeminiDrill {
       return { status: 'invalid', heard: checked.word, spokenText: spoken.notInSet(checked.word), _say: { kind: 'notInSet', word: checked.word } };
     }
 
+    // One spoken word that came back as several targets: only the closest one is credited.
+    if (this._overCredit?.includes(checked.word)) return { status: 'ignored', spokenText: '' };
+
     const result = this.state.markFound(checked.word);
     if (result === 'invalid') {
       const shown = normWord(heard) || checked.word;
@@ -419,6 +428,17 @@ export class GeminiDrill {
       spokenText: spoken.correct(checked.word, this.state.remainingCount),
       _say: { kind: 'correct', word: checked.word },
     };
+  }
+
+  // More new targets in one batch than words in the transcript ("artiest" credited as both
+  // ARTIEST and ARTISTE): returns the targets not to credit (all but the closest), or null.
+  _findOverCredit(credits) {
+    if (credits.length < 2 || this.state.awaitingAdvance) return null;
+    const transcript = this._userTextSinceReopen();
+    const drop = overCredited(credits.map((c) => c.args || {}), transcript, this.state.current.targets, this.state.completedWords);
+    if (!drop.length) return null;
+    this._log('guard', `more words than transcript "${transcript}"; not crediting ${drop.join(', ')}`);
+    return drop;
   }
 
   // Several guesses answered together get one reply ("Terrain and trainer. One left.")
