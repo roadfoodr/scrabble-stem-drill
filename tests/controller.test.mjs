@@ -197,3 +197,19 @@ test('wrong anagram vs mishearing get different replies', async () => {
   assert.equal(state.foundCount, 1);
   c.stop();
 });
+
+test('a spelling split by a long pause is stitched together', async () => {
+  const { stt, tts, c, state } = setup();
+  state.queue = [{ stem: 'SATIRE', letter: 'D' }];
+  state.loadPrompt(0);
+  await c.start();
+  const n = tts.spoken.length;
+  stt.say('s t a i');            // flushed on its own (graceMs 0): too short, held back
+  await settle(c);
+  assert.equal(tts.spoken.length, n, 'nothing said for half a spelling');
+  stt.say('d e r');
+  await settle(c);
+  assert.deepEqual(state.foundWords, ['STAIDER']);
+  assert.equal(tts.spoken.at(-1), 'Staider. Six left.');
+  c.stop();
+});

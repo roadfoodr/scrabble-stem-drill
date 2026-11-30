@@ -83,3 +83,12 @@ test('a lone near-miss of a short command counts as that command', () => {
   for (const t of ['end', 'and', 'it', 'okay']) assert.equal(classify(t, ctx).type === 'command', false, t);
   assert.equal(classify('int teasing', ctx).type, 'guesses', 'only when the word stands alone');
 });
+
+test('spelled words: letters, hyphens, dots, letter names, one letter dropped, wrong order', () => {
+  const D = new Set(DATA.SATIRE.D);
+  for (const t of ['s t a i d e r', 'S-T-A-I-D-E-R', 'S. T. A. I. D. E. R.', 'ess tee a i dee e are', 'ess tee ay eye dee ee are']) {
+    assert.deepEqual(words(t, D), ['STAIDER'], t);
+  }
+  assert.deepEqual(words('s t a i d r', D), ['STAIDER'], 'one letter missed: unique fuzzy');
+  assert.deepEqual(classify('s t a i r e d', { targets: D, found: none }).anagrams, ['STAIRED']);
+});

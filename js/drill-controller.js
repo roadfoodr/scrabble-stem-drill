@@ -2,7 +2,7 @@
 // interfaces (see js/providers/index.js), never to a vendor. No DOM access, so Node tests
 // can drive it with fake providers.
 import * as R from './replies.js';
-import { classify, normalize, tokenize, isAdvanceConfirmation, isRackAnagram } from './utterance.js';
+import { classify, normalize, tokenize, isAdvanceConfirmation, isRackAnagram, isLetterRun } from './utterance.js';
 
 const DEFAULTS = {
   tailMs: 450,          // keep the mic gated this long after playback ends (speaker / Bluetooth delay)
@@ -11,6 +11,7 @@ const DEFAULTS = {
   historyTurns: 3,
   graceMs: 900,         // wait this long after a final for more speech before replying (?grace=)
   maxHoldMs: 3000,      // once more speech has started, wait at most this long for its final
+  spellCarryMs: 5000,   // keep a few spelled letters this long, waiting for the rest of the word
 };
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -107,6 +108,13 @@ export class DrillController {
   // between "aunties ... sinuate" let the reply start and gate off the second word.
 
   _collect(text) {
+    // An unfinished spelling from a moment ago ("s t a i" ... long pause ... "d e r") is
+    // stitched onto what comes next.
+    const carry = this._spellCarry;
+    this._spellCarry = null;
+    if (carry && Date.now() - carry.at <= this.opt.spellCarryMs && isLetterRun(text)) {
+      text = `${carry.text} ${text}`;
+    }
     this._pending.push(text);
     this._armFlush(this.opt.graceMs);
   }
@@ -129,6 +137,12 @@ export class DrillController {
     this._pending = [];
     if (!parts.length || !this.state.current) return;
     const ctx = { targets: this.state.current.targets, found: this.state.current.found };
+    // Only a few spelled letters so far (too short to be a word): wait for the rest.
+    const all = parts.join(' ');
+    if (isLetterRun(all) && classify(all, ctx).type === 'noise') {
+      this._spellCarry = { text: all, at: Date.now() };
+      return;
+    }
     const kinds = parts.map((p) => classify(p, ctx).type);
     // Several guess fragments become one utterance (one combined reply); anything with a
     // command or a question is handled part by part, in order.
@@ -342,6 +356,7 @@ export class DrillController {
 
   _onNewChallenge() {
     this._history = [];
+    this._spellCarry = null;
     this._ui({ statusText: '', clearHeard: true });
     try { this.stt.setKeyterms(this._keyterms()); } catch {}
     this._prefetch();

@@ -72,17 +72,24 @@ DOES DOESNT EXPLAIN GUESS HELLO LETTER LETTERS MAYBE MEANING MEANS NEVER OKAY OT
 REALLY RIGHT SORRY START STARTS STILL THANK THANKS THEIR THERE THESE THING THINK THOSE THREE WAIT
 WHERE WHICH WHILE WORDS WOULD WRONG ACTUALLY ANYTHING SOMETHING SECOND REMAINING LEFT`.split(/\s+/));
 
+// True if the whole utterance is spelled letters ("s t a i", "ess tee"), with at least 2.
+export function isLetterRun(text) {
+  const toks = tokenize(normalize(text));
+  if (toks.length < 2) return false;
+  return expandLetterRun(toks, 0).next === toks.length;
+}
+
 function expandLetterRun(tokens, i) {
   // A run of single letters, allowing letter names ("ESS", "TEE") once the run has started
-  // or when the next token is a single letter.
+  // or when the next token is a letter or another letter name ("ess tee ay eye ...").
   const letters = [];
   let j = i;
+  const letterish = (t) => !!t && (t.length === 1 || !!LETTER_NAMES[t]);
   while (j < tokens.length) {
     const t = tokens[j];
     if (t.length === 1) { letters.push(t); j++; continue; }
     const name = LETTER_NAMES[t];
-    const nextIsLetter = tokens[j + 1]?.length === 1;
-    if (name && (letters.length > 0 || nextIsLetter)) { letters.push(name); j++; continue; }
+    if (name && (letters.length > 0 || letterish(tokens[j + 1]))) { letters.push(name); j++; continue; }
     break;
   }
   return { word: letters.join(''), next: j };
