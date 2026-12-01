@@ -2,7 +2,7 @@ import { GeminiSession } from './gemini-session.js';
 import { AudioCapture } from './audio-capture.js';
 import { AudioPlayback } from './audio-playback.js';
 import { buildChallengePrompt } from './system-prompt.js';
-import { batchText, checkGuess, isRackAnagram, leftPhrase, normWord, recapText, say, soundsLikeEnding, soundsLikeHint, soundsLikePause, soundsLikeRedo, spoken, unbackedCredits } from './guess-check.js';
+import { batchText, checkGuess, hintText, isRackAnagram, leftPhrase, normWord, recapText, say, soundsLikeEnding, soundsLikeHint, soundsLikePause, soundsLikeRedo, spoken, unbackedCredits } from './guess-check.js';
 
 // Half-duplex: while Gemini's reply is queued or playing, plus this tail, the mic sends
 // silence instead of audio. On a car speaker Gemini otherwise hears itself, cuts itself
@@ -679,8 +679,7 @@ export class GeminiDrill {
       statusText: `Hint: ${hint.displayText || hint.text}`,
       clearHeard: true,
     });
-    // Level 1 letters are spaced so "RE" isn't read as a word.
-    const spokenText = hint.level === 1 && hint.word ? spoken.hintStart(hint.word) : `${hint.text}.`;
+    const spokenText = hintText(hint);
     return {
       status: 'ok',
       kind: 'hint',

@@ -1,4 +1,5 @@
 import { DrillState } from './state.js';
+import { DEFINITIONS } from './data.js';
 import { GeminiDrill } from './gemini-drill.js';
 import { OfflineFallback } from './offline-fallback.js';
 import { unlockAudio } from './audio-context.js';
@@ -109,10 +110,17 @@ function renderWordList(container, words, emptyText, itemClass = '') {
     return;
   }
 
+  // Recap lists: each word with its definition underneath, as Tinware shows them.
   for (const word of words) {
     const item = document.createElement('div');
     item.className = itemClass ? `found-word ${itemClass}` : 'found-word';
     item.textContent = word;
+    if (DEFINITIONS[word]) {
+      const def = document.createElement('div');
+      def.className = 'word-definition';
+      def.textContent = DEFINITIONS[word];
+      item.appendChild(def);
+    }
     container.appendChild(item);
   }
 }

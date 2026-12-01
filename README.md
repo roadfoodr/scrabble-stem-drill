@@ -9,7 +9,7 @@ Powered by [Gemini 3.8 Live](https://ai.google.dev/gemini-api/docs/multimodal-li
 1. Tap **Start** -- Gemini announces a stem + letter (e.g. "TISANE plus G")
 2. Say the bingos you can think of -- as whole words or spelled letter by letter, one at a time or several in a row
 3. Gemini confirms each word and tells you how many remain; found words appear on screen as you go
-4. Say **hint** (or tap Hint) for progressive help: first two letters, then a pattern like "R blank T blank blank N S", then the word itself (which counts as missed)
+4. Say **hint** (or tap Hint) for progressive help about one randomly chosen word you haven't found: its definition and its first two letters (in random order), then a pattern like "R blank T blank blank N S", then the word itself (which counts as missed). When the definition nearly says the word ("one that stains"), it comes after the pattern instead. The recap lists every word with its definition
 5. When you find the last word -- or say **I give up** / **finish** -- you get a recap of found vs. missed words; say **ready** to continue
 6. Say **skip** to move on immediately, **repeat** to hear the prompt again, **redo** (or **do over**, **start over**) to clear the current challenge and start it again
 7. Tap **Pause**, or say **pause** / **stop** / **quit**, to tear down the session; **Resume** picks up exactly where you left off

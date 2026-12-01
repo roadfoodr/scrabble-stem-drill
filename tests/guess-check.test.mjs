@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { batchText, checkGuess, recapText, soundsLikeEnding, soundsLikeHint, soundsLikePause, soundsLikeRedo, spoken, unbackedCredits } from '../js/guess-check.js';
-import { DATA } from '../js/data.js';
+import { batchText, checkGuess, hintText, recapText, soundsLikeEnding, soundsLikeHint, soundsLikePause, soundsLikeRedo, speakableDefinition, spoken, unbackedCredits } from '../js/guess-check.js';
+import { DATA, DEFINITIONS, GIVEAWAY_DEFINITIONS } from '../js/data.js';
 import { DrillState } from '../js/state.js';
 
 const D = new Set(DATA.SATIRE.D);   // has STAIDER, not STAIRED
@@ -107,6 +107,57 @@ test('restarting a challenge clears found words, hints and recap, and keeps the 
   assert.deepEqual([s.current.stem, s.current.letter, s.idx], [stem, letter, 3]);
   assert.deepEqual([s.foundCount, s.current.hintLevel, s.awaitingAdvance], [0, 0, false]);
   if (w2) assert.equal(s.markFound(w2), 'correct');
+});
+
+test('every word has a definition; the give-away list only names drill words', () => {
+  const words = new Set(Object.values(DATA).flatMap((l) => Object.values(l).flat()));
+  for (const w of words) assert.ok(DEFINITIONS[w]?.trim(), `definition for ${w}`);
+  for (const w of GIVEAWAY_DEFINITIONS) assert.ok(words.has(w), `${w} is a drill word`);
+});
+
+test('hint ladder: definition and letters in either order, then pattern, then the word', () => {
+  const ladder = (bucket, rolls) => {
+    const s = new DrillState();
+    let i = 0;
+    s.random = () => rolls[i++ % rolls.length];
+    s.queue = [bucket];
+    s.loadPrompt(0);
+    return s;
+  };
+  // TISANE + E has one word, ETESIAN (definition not a give-away). Roll 0.9: letters first.
+  let s = ladder({ stem: 'TISANE', letter: 'E' }, [0, 0.9]);
+  assert.deepEqual([1, 2, 3, 4].map(() => s.advanceHint().kind), ['letters', 'definition', 'pattern', 'reveal']);
+  s = ladder({ stem: 'TISANE', letter: 'E' }, [0, 0.1]);
+  const first = s.advanceHint();
+  assert.deepEqual([first.kind, first.word, hintText(first)], ['definition', 'ETESIAN', 'One of them means: an annually recurring wind.']);
+  assert.equal(hintText(s.advanceHint()), 'One starts with E T.');
+  // A give-away definition comes third: TISANE + R, roll picks STAINER (index 7 of 9).
+  s = ladder({ stem: 'TISANE', letter: 'R' }, [7.5 / 9]);
+  const kinds = [1, 2, 3, 4].map(() => s.advanceHint());
+  assert.deepEqual(kinds.map((h) => [h.kind, h.word]), [['letters', 'STAINER'], ['pattern', 'STAINER'], ['definition', 'STAINER'], ['reveal', 'STAINER']]);
+});
+
+test('hints stay on one word until it is found, and survive pause/resume', () => {
+  const s = new DrillState();
+  s.random = () => 0.3;            // GENISTA (3rd of 8), definition first
+  s.queue = [{ stem: 'TISANE', letter: 'G' }];
+  s.loadPrompt(0);
+  const h1 = s.advanceHint();
+  assert.deepEqual([h1.kind, h1.word], ['definition', 'GENISTA']);
+  s.markFound('SEATING');          // another word: the ladder carries on
+  const resumed = new DrillState();
+  resumed.restore(s.serialize());
+  const h2 = resumed.advanceHint();
+  assert.deepEqual([h2.kind, h2.word], ['letters', 'GENISTA']);
+  resumed.markFound('GENISTA');    // the hinted word: next hint starts on a fresh word
+  resumed.random = () => 0;        // EASTING, whose definition is a give-away
+  assert.deepEqual([resumed.advanceHint().kind, resumed.current.hintPlan.word], ['letters', 'EASTING']);
+});
+
+test('definitions are read without brackets or a leading dash', () => {
+  assert.equal(speakableDefinition('aigrette (a tuft of feathers worn as a head ornament)'), 'aigrette, a tuft of feathers worn as a head ornament');
+  assert.equal(speakableDefinition("— used to toast one's health"), "used to toast one's health");
+  assert.equal(speakableDefinition('to emit tears (drops of saline liquid); to pull apart'), 'to emit tears, drops of saline liquid; to pull apart');
 });
 
 test('recap reads every word, then the shorter of missed / got', () => {

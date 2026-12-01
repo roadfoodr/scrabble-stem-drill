@@ -1,5 +1,5 @@
 import { bestMatch } from './fuzzy-match.js';
-import { soundsLikePause, soundsLikeRedo, spoken } from './guess-check.js';
+import { hintText, soundsLikePause, soundsLikeRedo, spoken } from './guess-check.js';
 
 const SpeechRec = window.webkitSpeechRecognition || window.SpeechRecognition;
 
@@ -291,7 +291,7 @@ export class OfflineFallback {
       }
     } else {
       this.onStatusUpdate?.(`Hint: ${hint.displayText || hint.text}`);
-      await this._speak(hint.text);
+      await this._speak(hintText(hint));
     }
   }
 

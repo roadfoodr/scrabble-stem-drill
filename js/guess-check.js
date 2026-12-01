@@ -152,10 +152,31 @@ export const spoken = {
   notInSet: (word) => (word ? `${cap(say(word))}: not in this set.` : 'Not in this set.'),
   misheard: (heard) => `I heard ${say(heard)}. Say it again or spell it.`,
   hintStart: (word) => `One starts with ${letters(word.slice(0, 2))}.`,
+  definition: (def) => `One of them means: ${speakableDefinition(def)}.`,
   reveal: (word) => `The word is ${say(word)}: ${letters(word)}.`,
   waitingForReady: () => 'Say ready when you want the next challenge.',
   pausing: () => "Pausing. Tap resume when you're back.",
 };
+
+// A definition read aloud: "aigrette (a tuft of feathers)" -> "aigrette, a tuft of feathers";
+// a leading dash ("— used to toast one's health") is dropped.
+export function speakableDefinition(def) {
+  return String(def || '')
+    .replace(/^\s*[—–-]\s*/, '')
+    .replace(/\s*\(\s*/g, ', ')
+    .replace(/\s*\)\s*/g, ' ')
+    .replace(/\s+([;,])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[.;,]$/, '');
+}
+
+// What to say for a hint from DrillState.advanceHint() (not the reveal).
+export function hintText(hint) {
+  if (hint.kind === 'letters') return spoken.hintStart(hint.word);   // spaced so "RE" isn't read as a word
+  if (hint.kind === 'definition') return spoken.definition(hint.text);
+  return /[.!?]$/.test(hint.text) ? hint.text : `${hint.text}.`;
+}
 
 // One reply for several guesses in one breath:
 //   "Terrain and trainer. One left."  /  "Terrain and trainer. You got all three. The words are ..."
