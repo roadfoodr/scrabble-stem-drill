@@ -44,7 +44,8 @@ Gemini handles the conversation; the client owns the game.
 ### Speaker echo (car audio)
 
 - **Half-duplex mic.** While Gemini's reply is queued or playing, plus 450 ms, the mic sends silence instead of audio, so Gemini doesn't hear and score its own words. You can't talk over a reply; the Hint and Skip buttons still work.
-- **Echo guard.** If the speaker delay is longer than that tail, the end of a reply leaks back in. A guess that arrives within 3 s of the mic reopening is checked against Gemini's transcript of what you said; scraps ("es", "left") are ignored silently.
+- **Echo guard.** If the speaker delay is longer than that tail, the end of a reply leaks back in. A guess that arrives within 3 s of the mic reopening is ignored when Gemini's transcript of what you said only repeats the reply's last words ("left"). An empty or garbled transcript is no evidence either way, so the guess stands.
+- **Transcript check.** Gemini judges guesses from the audio; its transcript is a rougher second opinion ("2616" for "antisex sextain"). It can only block a credit when it has real words and none of them resembles the credited word, with each spoken word backing at most one credit.
 - **Runaway replies** are cut after 25 s of audio.
 
 ### Connection and phone behaviour

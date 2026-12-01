@@ -40,56 +40,61 @@ function editDistance(a, b) {
   return prev[b.length];
 }
 
-// Gemini sometimes turns one spoken word into two targets: "artiest" (transcribed "artista")
-// came back as both ARTIEST and ARTISTE, and both were credited. When a batch of guesses
-// would credit more new targets than the user said words, keep the ones closest to the
-// transcript (ties go to Gemini's order) and drop the rest. Some noise is accepted: the
-// closest spelling isn't always the word said ("artista" is nearer ARTISTE).
-// guesses: [{ word, heard }] from mark_word_found calls in one batch.
-// Returns the targets to drop, or [] when the batch is fine (or the transcript is missing
-// or only spelled letters, so the words can't be counted).
-export function overCredited(guesses, transcript, targets, found = []) {
-  const said = String(transcript || '').toUpperCase().split(/[^A-Z]+/).filter((w) => w.length >= 4);
-  if (!said.length) return [];
+// The one transcript check on credits. Gemini hears the audio; its input transcript is a
+// second, rougher opinion ("hernet" for HAIRNET, "artista" for ARTIEST, and "2616" for
+// "antisex sextain"). So the transcript may only block a credit when it clearly
+// contradicts it:
+//   - it has real words (4+ letters, not spelled-out letters), and
+//   - nothing in it resembles the credited word, once each spoken word backs at most
+//     one credit (one "artista" can't back both ARTIEST and ARTISTE).
+// A transcript that is empty, digits, short scraps or spelling contradicts nothing.
+// guesses: [{ word, heard }] from the mark_word_found calls in one batch. Words already
+// found are left out: they cost nothing, and mustn't take a spoken word from a new one.
+// Returns the new credits the transcript contradicts.
+export function unbackedCredits(guesses, transcript, targets, found = []) {
+  const toks = String(transcript || '').toUpperCase().split(/[^A-Z]+/).filter(Boolean);
+  const spelled = toks.length >= 4 && toks.filter((t) => t.length <= 3).length >= toks.length * 0.75;
+  if (spelled || !toks.some((t) => t.length >= 4)) return [];
+
   const set = targets instanceof Set ? targets : new Set(targets);
   const done = new Set(found);
-  const fresh = new Set();
-  for (const g of guesses) {
-    const c = checkGuess(g.word, g.heard, set);
-    if (!c.rejected && set.has(c.word) && !done.has(c.word)) fresh.add(c.word);
-  }
-  if (fresh.size <= said.length) return [];
-  const distance = (w) => Math.min(...said.map((s) => editDistance(w, s)));
-  // Array sort is stable, so equal distances keep Gemini's order.
-  const ranked = [...fresh].sort((a, b) => distance(a) - distance(b));
-  return ranked.slice(said.length);
-}
+  const credits = [...new Set(guesses.map((g) => checkGuess(g.word, g.heard, set)).filter((c) => !c.rejected).map((c) => c.word))]
+    .filter((w) => !done.has(w));
 
-// Does the transcript contain anything that could be `word`? Gemini once credited THERIAN
-// when the user said "hint" (transcribed "and"): it re-sent a word the app had declined a
-// moment earlier. Transcripts of obscure words are rough ("hernet" for HAIRNET, "in earth"
-// for INEARTH, "artista" for ARTIEST), so the bar is low: some word, two or three adjacent
-// words joined, or a run of spelled letters, of 4+ letters and within about half the word's
-// length in edits. Four or more tokens, mostly one to three letters ("tee aitch ee ..."),
-// look like spelling and are trusted, since letter names transcribe badly.
-export function transcriptSupports(word, transcript) {
-  const w = normWord(word);
-  const toks = String(transcript || '').toUpperCase().split(/[^A-Z]+/).filter(Boolean);
-  if (!toks.length) return true;   // nothing to check against
-  if (toks.length >= 4 && toks.filter((t) => t.length <= 3).length >= toks.length * 0.75) return true;
+  // What the transcript offers: each word, two or three adjacent words joined ("in earth"),
+  // and runs of single letters.
   const frags = [];
-  toks.forEach((t, i) => {
-    frags.push(t);
-    if (i + 1 < toks.length) frags.push(t + toks[i + 1]);
-    if (i + 2 < toks.length) frags.push(t + toks[i + 1] + toks[i + 2]);
-  });
-  let run = '';
-  for (const t of [...toks, '--']) {
-    if (t.length === 1) run += t;
-    else { if (run) frags.push(run); run = ''; }
+  for (let i = 0; i < toks.length; i++) {
+    for (let n = 1; n <= 3 && i + n <= toks.length; n++) frags.push({ text: toks.slice(i, i + n).join(''), from: i, to: i + n });
   }
-  const max = Math.ceil(w.length / 2);
-  return frags.some((f) => f.length >= 4 && editDistance(f, w) <= max);
+  for (let i = 0; i < toks.length;) {
+    let j = i;
+    while (j < toks.length && toks[j].length === 1) j++;
+    if (j - i >= 2) frags.push({ text: toks.slice(i, j).join(''), from: i, to: j });
+    i = Math.max(j, i + 1);
+  }
+
+  // Closest pairs first (ties keep Gemini's order); each spoken word backs one credit.
+  const pairs = [];
+  credits.forEach((w, k) => {
+    for (const f of frags) {
+      if (f.text.length < 4) continue;
+      const d = editDistance(f.text, w);
+      if (d <= Math.ceil(w.length / 2)) pairs.push({ k, f, d });
+    }
+  });
+  pairs.sort((a, b) => a.d - b.d || a.k - b.k);
+  const used = new Set();
+  const backed = new Set();
+  for (const { k, f } of pairs) {
+    if (backed.has(k)) continue;
+    let free = true;
+    for (let t = f.from; t < f.to; t++) if (used.has(t)) free = false;
+    if (!free) continue;
+    backed.add(k);
+    for (let t = f.from; t < f.to; t++) used.add(t);
+  }
+  return credits.filter((_, k) => !backed.has(k));
 }
 
 // A lone "hint" loses or blurs its h: v3's testing heard "end", "int", "head" and "and".

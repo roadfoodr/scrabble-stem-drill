@@ -2,7 +2,7 @@ import { GeminiSession } from './gemini-session.js';
 import { AudioCapture } from './audio-capture.js';
 import { AudioPlayback } from './audio-playback.js';
 import { buildChallengePrompt } from './system-prompt.js';
-import { batchText, checkGuess, isRackAnagram, leftPhrase, normWord, overCredited, recapText, say, soundsLikeEnding, soundsLikeHint, spoken, transcriptSupports } from './guess-check.js';
+import { batchText, checkGuess, isRackAnagram, leftPhrase, normWord, recapText, say, soundsLikeEnding, soundsLikeHint, spoken, unbackedCredits } from './guess-check.js';
 
 // Half-duplex: while Gemini's reply is queued or playing, plus this tail, the mic sends
 // silence instead of audio. On a car speaker Gemini otherwise hears itself, cuts itself
@@ -10,12 +10,10 @@ import { batchText, checkGuess, isRackAnagram, leftPhrase, normWord, overCredite
 const DEFAULT_TAIL_MS = 450;
 // A reply longer than this is a runaway turn (the longest recap is ~14 s): stop playing it.
 const MAX_TURN_AUDIO_S = 25;
-// Guesses that arrive this soon after the mic reopens are checked against Gemini's own
-// transcript of the user's audio. When the speaker delay is longer than the tail, a scrap
-// of the reply leaks in ("es" from "bingos"), and Gemini will score it as a target and even
-// fill `heard` with that target. The transcript is the independent signal.
+// Guesses that arrive this soon after the mic reopens are checked for echo: when the
+// speaker delay is longer than the tail, the end of the reply can leak in, and Gemini may
+// score it as a target. A transcript repeating the reply's last words marks it as echo.
 const ECHO_WINDOW_MS = 3000;
-const MIN_GUESS_LETTERS = 4;
 const TRANSCRIPT_WAIT_MS = 800;
 // No speech, tool call or button press for this long: say so and pause (saves Gemini cost).
 const DEFAULT_IDLE_MS = 4 * 60 * 1000;
@@ -228,13 +226,13 @@ export class GeminiDrill {
         while (!this._userTextSinceReopen() && performance.now() - t0 < TRANSCRIPT_WAIT_MS) await sleep(50);
         if (performance.now() - t0 >= 100) this._log('guard', `waited ${Math.round(performance.now() - t0)} ms for the transcript`);
       }
-      this._overCredit = this._findOverCredit(credits);
+      this._unbacked = this._findUnbacked(credits);
       this._batchCredits = credits.length;
       this._batchHintGiven = false;
     };
 
     session.onAfterToolCalls = (calls, results) => {
-      this._overCredit = null;
+      this._unbacked = null;
       this._combineGuessReplies(results);
     };
 
@@ -407,13 +405,9 @@ export class GeminiDrill {
       return { status: 'invalid', heard: checked.word, spokenText: spoken.notInSet(checked.word), _say: { kind: 'notInSet', word: checked.word } };
     }
 
-    // One spoken word that came back as several targets: only the closest one is credited.
-    if (this._overCredit?.includes(checked.word)) return notCredited('');
-
-    // Nothing the user said resembles this word: Gemini is likely re-sending one the app
-    // declined earlier. Alone, say what was heard; in a batch, drop it quietly.
-    if (!transcriptSupports(checked.word, transcript)) {
-      this._log('guard', `${checked.word} not credited: nothing like it in transcript "${transcript}"`);
+    // The transcript clearly contradicts this credit (see unbackedCredits). Alone, say what
+    // was heard; in a batch with other words, drop it quietly.
+    if (this._unbacked?.includes(checked.word)) {
       if (this._batchCredits > 1) return notCredited('');
       this._emitUiUpdate({ heardText: transcript });
       return { ...notCredited(spoken.misheard(transcript)), _say: { kind: 'misheard', word: transcript } };
@@ -455,14 +449,13 @@ export class GeminiDrill {
     };
   }
 
-  // More new targets in one batch than words in the transcript ("artiest" credited as both
-  // ARTIEST and ARTISTE): returns the targets not to credit (all but the closest), or null.
-  _findOverCredit(credits) {
-    if (credits.length < 2 || this.state.awaitingAdvance) return null;
+  // Credits in this batch that the transcript clearly contradicts, or null.
+  _findUnbacked(credits) {
+    if (!credits.length || this.state.awaitingAdvance) return null;
     const transcript = this._userTextSinceReopen();
-    const drop = overCredited(credits.map((c) => c.args || {}), transcript, this.state.current.targets, this.state.completedWords);
+    const drop = unbackedCredits(credits.map((c) => c.args || {}), transcript, this.state.current.targets, this.state.completedWords);
     if (!drop.length) return null;
-    this._log('guard', `more words than transcript "${transcript}"; not crediting ${drop.join(', ')}`);
+    this._log('guard', `transcript "${transcript}" doesn't back ${drop.join(', ')}; not credited`);
     return drop;
   }
 
@@ -488,14 +481,18 @@ export class GeminiDrill {
     this._log('tool', `combined reply: ${text}`);
   }
 
-  // A scrap too short to be a guess, or the tail of Gemini's own reply leaking back in
-  // just after playback (speaker delay longer than the gate's tail).
-  _isEchoFragment(text) {
-    if (normWord(text).length < 3) return true;
+  // The tail of Gemini's own reply leaking back in just after playback (speaker delay
+  // longer than the gate's tail): the one positive sign of echo.
+  _repeatsReply(text) {
     if (performance.now() - this._lastPlayingAt > ECHO_WINDOW_MS) return false;
     const tail = new Set(words(this._replyText).slice(-3));
     const heard = words(text);
     return heard.length > 0 && heard.every((x) => tail.has(x));
+  }
+
+  // For "I heard ..." reports only: a scrap too short to be worth answering, or echo.
+  _isEchoFragment(text) {
+    return normWord(text).length < 3 || this._repeatsReply(text);
   }
 
   // What the user said since the mic last reopened, per Gemini's input transcription.
@@ -508,16 +505,15 @@ export class GeminiDrill {
     return performance.now() - (this._lastPlayingAt + this._tailMs) <= ECHO_WINDOW_MS;
   }
 
-  // Decide whether a tool call that claims a guess is really echo. Every call in one socket
-  // message sees the same transcript; it is marked judged once that message is handled.
+  // Decide whether a tool call that claims a guess is really echo: only when, just after a
+  // reply, the transcript repeats that reply's last words. An empty, short or garbled
+  // transcript ("2616" for "antisex sextain") is no evidence either way, so the guess stands.
+  // Every call in one batch sees the same transcript; it is marked judged afterwards.
   _guessLooksLikeEcho(tool) {
     const now = performance.now();
     const msSinceReopen = Math.round(now - (this._lastPlayingAt + this._tailMs));
     const text = this._userTextSinceReopen();
-    let echo = false;
-    if (this._inEchoWindow()) {
-      echo = !text || normWord(text).length < MIN_GUESS_LETTERS || this._isEchoFragment(text);
-    }
+    const echo = this._inEchoWindow() && !!text && this._repeatsReply(text);
     console.log('GeminiDrill: guess check', { tool, msSinceReopen, transcript: text, echo });
     this._log('guard', `${echo ? 'ECHO, ignored' : 'ok'}: ${tool}, ${msSinceReopen} ms after mic reopened, transcript "${text}"`);
     setTimeout(() => { this._consumedAt = Math.max(this._consumedAt, now); }, 0);

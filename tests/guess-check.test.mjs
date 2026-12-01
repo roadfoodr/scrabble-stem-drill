@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { batchText, checkGuess, overCredited, recapText, soundsLikeEnding, soundsLikeHint, spoken, transcriptSupports } from '../js/guess-check.js';
+import { batchText, checkGuess, recapText, soundsLikeEnding, soundsLikeHint, spoken, unbackedCredits } from '../js/guess-check.js';
 import { DATA } from '../js/data.js';
 
 const D = new Set(DATA.SATIRE.D);   // has STAIDER, not STAIRED
@@ -41,36 +41,32 @@ test('several guesses in one breath get one reply with one count', () => {
     'Terrain. Retrain: not in this set. I heard train. Say it again or spell it. Two left.');
 });
 
-test('one spoken word credited as two targets keeps only the closest', () => {
-  const T = ['ARTIEST', 'ARTISTE', 'ATTIRES', 'RATITES', 'STRIATE', 'TASTIER', 'TERTIAS'];
-  const g = (word) => ({ word, heard: word });
-  // "artista" is one edit from ARTISTE, two from ARTIEST: ARTIEST is dropped.
-  assert.deepEqual(overCredited([g('ARTIEST'), g('ARTISTE')], 'artista', T), ['ARTIEST']);
-  assert.deepEqual(overCredited([g('ARTIEST'), g('ARTISTE')], 'artiest', T), ['ARTISTE']);
-  // A tie goes to Gemini's order: the later one is dropped.
-  assert.deepEqual(overCredited([g('ATTIRES'), g('RATITES')], 'zzzzzzz', T), ['RATITES']);
-  // Two words said: both stand.
-  assert.deepEqual(overCredited([g('ARTIEST'), g('ARTISTE')], 'artiest and artiste', T), []);
-  // One of the two already found: only one new credit.
-  assert.deepEqual(overCredited([g('ARTIEST'), g('ARTISTE')], 'artista', T, ['ARTISTE']), []);
-  // Spelled letters or no transcript: can't count words, leave it alone.
-  assert.deepEqual(overCredited([g('ARTIEST'), g('ARTISTE')], 'a r t i e s t', T), []);
-  assert.deepEqual(overCredited([g('ARTIEST'), g('ARTISTE')], '', T), []);
-});
+test('the transcript blocks a credit only when it clearly contradicts it', () => {
+  const g = (word, heard = word) => ({ word, heard });
+  const ART = ['ARTIEST', 'ARTISTE', 'ATTIRES', 'RATITES', 'STRIATE', 'TASTIER', 'TERTIAS'];
+  const HAIR = ['HAIRNET', 'INEARTH', 'THERIAN'];
+  const TIS = ['ANTISEX', 'SEXTAIN'];
 
-test('a credit needs something like the word in the transcript', () => {
-  // The bug: "hint" transcribed as "and", and Gemini re-sent THERIAN.
-  assert.equal(transcriptSupports('THERIAN', 'and'), false);
-  assert.equal(transcriptSupports('THERIAN', 'okay what'), false);
-  // Rough transcripts of real attempts still count.
-  assert.equal(transcriptSupports('HAIRNET', 'hernet inearth'), true);
-  assert.equal(transcriptSupports('INEARTH', 'hernet in earth'), true);
-  assert.equal(transcriptSupports('ARTIEST', 'artista'), true);
-  assert.equal(transcriptSupports('THERIAN', 'the rian'), true);
-  // Spelled letters, and no transcript at all, are trusted.
-  assert.equal(transcriptSupports('THERIAN', 't h e r i a n'), true);
-  assert.equal(transcriptSupports('THERIAN', 'tee aitch ee are eye ay en'), true);
-  assert.equal(transcriptSupports('THERIAN', ''), true);
+  // Rough transcripts of real words back their credits.
+  assert.deepEqual(unbackedCredits([g('HAIRNET'), g('INEARTH')], 'hernet inearth', HAIR), []);
+  assert.deepEqual(unbackedCredits([g('INEARTH')], 'in earth', HAIR), []);
+  assert.deepEqual(unbackedCredits([g('ARTIEST'), g('ARTISTE')], 'artiest and artiste', ART), []);
+
+  // Nothing to go on (empty, digits, scraps, spelling): Gemini's credits stand.
+  assert.deepEqual(unbackedCredits([g('ANTISEX'), g('SEXTAIN', 'SEXTAN')], '2616', TIS), []);
+  assert.deepEqual(unbackedCredits([g('THERIAN')], '', HAIR), []);
+  assert.deepEqual(unbackedCredits([g('THERIAN')], 'and', HAIR), []);
+  assert.deepEqual(unbackedCredits([g('THERIAN')], 't h e r i a n', HAIR), []);
+  assert.deepEqual(unbackedCredits([g('THERIAN')], 'tee aitch ee are eye ay en', HAIR), []);
+
+  // Real words that resemble none of the credits contradict them.
+  assert.deepEqual(unbackedCredits([g('THERIAN')], 'okay what', HAIR), ['THERIAN']);
+
+  // One spoken word backs one credit, the closest: "artista" is nearer ARTISTE.
+  assert.deepEqual(unbackedCredits([g('ARTIEST'), g('ARTISTE')], 'artista', ART), ['ARTIEST']);
+  assert.deepEqual(unbackedCredits([g('HAIRNET'), g('INEARTH'), g('THERIAN')], 'hernet inearth', HAIR), ['THERIAN']);
+  // A word already found doesn't take the spoken word from a new one.
+  assert.deepEqual(unbackedCredits([g('ARTIEST'), g('ARTISTE')], 'artista', ART, ['ARTISTE']), []);
 });
 
 test('a lone hint soundalike is a hint, and a lone "end" does not end the challenge', () => {
