@@ -2,7 +2,7 @@ import { GeminiSession } from './gemini-session.js';
 import { AudioCapture } from './audio-capture.js';
 import { AudioPlayback } from './audio-playback.js';
 import { buildChallengePrompt } from './system-prompt.js';
-import { batchText, checkGuess, isRackAnagram, leftPhrase, normWord, recapText, say, soundsLikeEnding, soundsLikeHint, spoken, unbackedCredits } from './guess-check.js';
+import { batchText, checkGuess, isRackAnagram, leftPhrase, normWord, recapText, say, soundsLikeEnding, soundsLikeHint, soundsLikePause, soundsLikeRedo, spoken, unbackedCredits } from './guess-check.js';
 
 // Half-duplex: while Gemini's reply is queued or playing, plus this tail, the mic sends
 // silence instead of audio. On a car speaker Gemini otherwise hears itself, cuts itself
@@ -72,7 +72,7 @@ export class GeminiDrill {
 
     this.onUiUpdate = null;            // ({ statusText?: string, heardText?: string, clearHeard?: boolean }) => void
     this.onFallbackToOffline = null;   // () => void
-    this.onIdle = null;                // () => void; quiet too long, the caller should pause
+    this.onPause = null;               // (message) => void; quiet too long, or the user said "pause": the caller should pause
     this.onLog = null;                 // (entries) => void
   }
 
@@ -102,7 +102,7 @@ export class GeminiDrill {
 
   _onMicChunk(pcm) {
     if (!this._session) return;
-    if (this.gated) {
+    if (this.gated || this._pausing) {
       // Same length of digital silence, so Gemini's speech detection sees a pause, not a gap.
       if (!this._silence || this._silence.byteLength !== pcm.byteLength) this._silence = new ArrayBuffer(pcm.byteLength);
       this._session.sendAudio(this._silence);
@@ -141,12 +141,19 @@ export class GeminiDrill {
   async _onIdleTimeout() {
     if (this._stopped) return;
     this._log('idle', `quiet for ${Math.round(this._idleMs / 1000)} s, pausing`);
-    this._session?.sendText('The user has been quiet for a while. This is not a guess: do not call any tool. Say exactly this and nothing else: "Pausing. Tap resume when you\'re back."');
-    // Let that line play before the caller tears the session down.
+    this._session?.sendText(`The user has been quiet for a while. This is not a guess: do not call any tool. Say exactly this and nothing else: "${spoken.pausing()}"`);
+    await this._pauseAfterReply('Paused after a few quiet minutes. Tap Resume to continue.');
+  }
+
+  // Let the "Pausing" line play (mic muted meanwhile), then have the caller pause.
+  async _pauseAfterReply(message) {
+    if (this._pausing) return;
+    this._pausing = true;
+    clearTimeout(this._idleTimer);
     const t0 = performance.now();
     while (!this._playback?.isPlaying && performance.now() - t0 < 4000 && !this._stopped) await sleep(100);
     while (this._playback?.isPlaying && performance.now() - t0 < 10000 && !this._stopped) await sleep(100);
-    if (!this._stopped) this.onIdle?.();
+    if (!this._stopped) this.onPause?.(message);
   }
 
   // --- Sessions ---
@@ -217,9 +224,8 @@ export class GeminiDrill {
     session.onBeforeToolCalls = async (calls) => {
       const isGuess = calls.some((c) => c.name === 'mark_word_found' || c.name === 'report_incorrect_guess');
       const credits = calls.filter((c) => c.name === 'mark_word_found');
-      // Ending a challenge, and several credits at once, are checked against the transcript
-      // whenever they happen.
-      const isEnd = calls.some((c) => c.name === 'end_challenge');
+      // Ending, restarting or pausing is checked against the transcript whenever it happens.
+      const isEnd = calls.some((c) => ['end_challenge', 'restart_challenge', 'pause_drill'].includes(c.name));
       // Every guess is now checked against the transcript, so any guess waits for it.
       if (!this._userTextSinceReopen() && (isEnd || isGuess)) {
         const t0 = performance.now();
@@ -268,11 +274,14 @@ export class GeminiDrill {
   }
 
   _dispatchTool(name, args) {
+    if (this._pausing) return { status: 'ignored', spokenText: '' };
     if (name === 'request_hint') return this._requestHint();
     if (name === 'mark_word_found') return this._handleWordFound(args.word, args.heard);
     if (name === 'report_incorrect_guess') return this._handleIncorrectGuess(args.heard);
     if (name === 'end_challenge') return this._handleEndChallenge(args.reason);
     if (name === 'advance_to_next_challenge') return this._handleAdvanceToNextChallenge();
+    if (name === 'restart_challenge') return this._handleRestartChallenge();
+    if (name === 'pause_drill') return this._handlePause();
     return { status: 'ignored' };
   }
 
@@ -527,8 +536,12 @@ export class GeminiDrill {
       console.log('GeminiDrill: ignoring echo fragment', text);
       return { status: 'ignored', spokenText: '' };
     }
+    // A command Gemini reported as a wrong guess.
+    const said = this._userTextSinceReopen();
+    if (soundsLikePause(said)) return this._handlePause();
+    if (soundsLikeRedo(said)) return this._handleRestartChallenge();
     if (this.state.awaitingAdvance) return { status: 'ignored', spokenText: '' };
-    if (soundsLikeHint(this._userTextSinceReopen()) || soundsLikeHint(text)) return this._hintFromGuess();
+    if (soundsLikeHint(said) || soundsLikeHint(text)) return this._hintFromGuess();
     const w = normWord(text);
     // Gemini sometimes reports a real target here; score it like any guess.
     if (this.state.current.targets.has(w)) return this._handleWordFound(w, w);
@@ -545,13 +558,8 @@ export class GeminiDrill {
       return { status: 'ok', awaitingAdvance: true, spokenText: spoken.waitingForReady() };
     }
     // Ending (or skipping) loses the challenge, so it needs the user's own words to say so.
-    // Otherwise what they said is treated as a guess.
     const said = this._userTextSinceReopen();
-    if (!soundsLikeEnding(said)) {
-      this._log('guard', `end_challenge (${normalized}) refused: transcript "${said}"`);
-      if (!said) return { status: 'not_ended', spokenText: "Sorry, I didn't catch that." };
-      return { ...this._handleIncorrectGuess(said), challengeEnded: false };
-    }
+    if (!soundsLikeEnding(said)) return this._refuseCommand(`end_challenge (${normalized})`, said);
     if (normalized === 'skip') {
       return this._handleAdvanceToNextChallenge(true);
     }
@@ -559,32 +567,63 @@ export class GeminiDrill {
     return { status: 'ok', reason: normalized, awaitingAdvance: true, spokenText };
   }
 
-  async _nextChallenge() {
-    this._closeSession();
-    this.state.next();
-    this._emitUiUpdate({
-      statusText: 'Initializing…',
-      clearHeard: true,
-    });
-    await this._openSession();
-    this._advancing = false;
+  // A command tool call (end, redo, pause) without the user's own words for it. If the words
+  // are for a different command (Gemini may still take "quit" for ending), do that one;
+  // otherwise what they said is treated as a guess. Each handler only comes here when its
+  // own check fails, so this can't loop.
+  _refuseCommand(what, said) {
+    if (soundsLikePause(said)) return this._handlePause();
+    if (soundsLikeRedo(said)) return this._handleRestartChallenge();
+    if (soundsLikeEnding(said)) return this._handleEndChallenge(/\bSKIP\b/i.test(said) ? 'skip' : 'give_up');
+    this._log('guard', `${what} refused: transcript "${said}"`);
+    if (!said) return { status: 'not_done', challengeEnded: false, spokenText: "Sorry, I didn't catch that." };
+    return { ...this._handleIncorrectGuess(said), challengeEnded: false };
+  }
+
+  // "Redo" / "do over": clear this challenge (found words, hints, recap) and announce it
+  // again on a fresh session, as a new challenge would be.
+  _handleRestartChallenge() {
+    const said = this._userTextSinceReopen();
+    if (!soundsLikeRedo(said)) return this._refuseCommand('restart_challenge', said);
+    if (this._advancing) return { status: 'ignored', spokenText: '' };
+    this._lastReveal = null;
+    return this._switchChallenge(() => this.state.restartCurrent(), 'Starting over…');
+  }
+
+  // "Stop" / "pause" / "quit": say so, then pause as the Pause button does.
+  _handlePause() {
+    const said = this._userTextSinceReopen();
+    if (!soundsLikePause(said)) return this._refuseCommand('pause_drill', said);
+    setTimeout(() => this._pauseAfterReply('Paused. Tap Resume to continue.'), 0);
+    return { status: 'ok', paused: true, spokenText: spoken.pausing() };
   }
 
   _handleAdvanceToNextChallenge(force = false) {
     if ((!this.state.awaitingAdvance && !force) || this._advancing) {
       return { status: 'ignored' };
     }
+    return this._switchChallenge(() => this.state.next(), 'Initializing…');
+  }
+
+  // Close this challenge's session, update the state, and open a fresh session that
+  // announces the (new or restarted) challenge.
+  _switchChallenge(updateState, statusText) {
     this._advancing = true;
-    // Let the acknowledgement finish playing before the session swap.
-    setTimeout(() => {
-      this._nextChallenge().catch((err) => {
+    setTimeout(async () => {
+      try {
+        this._closeSession();
+        updateState();
+        this._emitUiUpdate({ statusText, clearHeard: true });
+        await this._openSession();
         this._advancing = false;
-        this._log('conn', `next challenge failed: ${err.message}`);
-        // The state has already moved on; reconnecting announces the new challenge.
-        this._reconnect('next challenge failed');
-      });
+      } catch (err) {
+        this._advancing = false;
+        this._log('conn', `challenge switch failed: ${err.message}`);
+        // The state has already changed; reconnecting announces the challenge.
+        this._reconnect('challenge switch failed');
+      }
     }, 0);
-    return { status: 'ok', advancing: true };
+    return { status: 'ok', advancing: true, spokenText: '' };
   }
 
   // A guess tool call whose transcript is a lone "hint" soundalike: give the hint once per

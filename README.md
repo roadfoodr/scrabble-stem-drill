@@ -11,8 +11,8 @@ Powered by [Gemini 3.8 Live](https://ai.google.dev/gemini-api/docs/multimodal-li
 3. Gemini confirms each word and tells you how many remain; found words appear on screen as you go
 4. Say **hint** (or tap Hint) for progressive help: first two letters, then a pattern like "R blank T blank blank N S", then the word itself (which counts as missed)
 5. When you find the last word -- or say **I give up** / **finish** -- you get a recap of found vs. missed words; say **ready** to continue
-6. Say **skip** to move on immediately, **repeat** to hear the prompt again
-7. Tap **Pause** to tear down the session; **Resume** picks up exactly where you left off
+6. Say **skip** to move on immediately, **repeat** to hear the prompt again, **redo** (or **do over**, **start over**) to clear the current challenge and start it again
+7. Tap **Pause**, or say **pause** / **stop** / **quit**, to tear down the session; **Resume** picks up exactly where you left off
 
 ## Stems included
 

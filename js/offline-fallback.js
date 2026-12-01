@@ -1,4 +1,5 @@
 import { bestMatch } from './fuzzy-match.js';
+import { soundsLikePause, soundsLikeRedo, spoken } from './guess-check.js';
 
 const SpeechRec = window.webkitSpeechRecognition || window.SpeechRecognition;
 
@@ -6,6 +7,7 @@ export class OfflineFallback {
   constructor(drillState) {
     this.state = drillState;
     this.onStatusUpdate = null; // (text: string) => void
+    this.onPause = null;        // () => void; the user said "pause", "stop" or "quit"
     this._rec = null;
     this._active = false;
     this._ttsEnabled = 'speechSynthesis' in window;
@@ -177,6 +179,18 @@ export class OfflineFallback {
 
   async _processTranscript(transcript) {
     const norm = transcript.toUpperCase().replace(/[^A-Z ]/g, '');
+
+    if (soundsLikePause(transcript)) {
+      await this._speak(spoken.pausing());
+      this.onPause?.();
+      return;
+    }
+    if (soundsLikeRedo(transcript)) {
+      this.state.restartCurrent();
+      this.onStatusUpdate?.(`Starting over. ${this.state.promptText}`);
+      await this._speak('Starting over. ' + this._promptPhrase());
+      return;
+    }
 
     if (this.state.awaitingAdvance) {
       if (this.state.isAdvanceConfirmation(norm)) {

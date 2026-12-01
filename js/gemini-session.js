@@ -178,13 +178,29 @@ export class GeminiSession {
             },
             {
               name: 'end_challenge',
-              description: 'Use this silently when the user gives up or wants to finish the challenge, or says skip. Reason "skip" goes straight to the next challenge; other reasons return a recap spokenText to read, then the app waits for the user to say ready.',
+              description: 'Use this silently when the user gives up or wants to finish the challenge, or says skip. Not for stop, pause or quit (pause_drill) or redo (restart_challenge). Reason "skip" goes straight to the next challenge; other reasons return a recap spokenText to read, then the app waits for the user to say ready.',
               parameters: {
                 type: 'object',
                 properties: {
                   reason: { type: 'string', description: 'Why the challenge is ending: skip, give_up, finish, or other short reason' },
                 },
                 required: ['reason'],
+              },
+            },
+            {
+              name: 'restart_challenge',
+              description: 'Use this silently when the user says redo, do over, start over or restart. The app clears this challenge\'s found words and hints and announces the same challenge again. Say nothing yourself.',
+              parameters: {
+                type: 'object',
+                properties: {},
+              },
+            },
+            {
+              name: 'pause_drill',
+              description: 'Use this silently when the user says stop, pause or quit. The app pauses the drill, as the Pause button does. Say the returned spokenText and nothing else.',
+              parameters: {
+                type: 'object',
+                properties: {},
               },
             },
             {

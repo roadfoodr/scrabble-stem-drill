@@ -206,6 +206,11 @@ export class DrillState {
     this.loadPrompt(this.idx + 1);
   }
 
+  // Redo: the same challenge from scratch (found words, hints and recap mode cleared).
+  restartCurrent() {
+    this.loadPrompt(this.idx);
+  }
+
   skip() {
     this.next();
   }

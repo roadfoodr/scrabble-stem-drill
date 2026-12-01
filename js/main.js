@@ -260,8 +260,9 @@ function createGeminiDrill() {
     cleanupGemini();
     startOffline();
   };
-  drill.onIdle = () => {
-    if (mode === 'gemini') pause('Paused after a few quiet minutes. Tap Resume to continue.');
+  // Quiet too long, or the user said "pause" / "stop" / "quit".
+  drill.onPause = (message) => {
+    if (mode === 'gemini') pause(message);
   };
   if (DEBUG) {
     $('debugCard').hidden = false;
@@ -310,6 +311,9 @@ function startOffline() {
     clearHeardGuess();
     showStatus(text);
     refreshDrillUi();
+  };
+  offline.onPause = () => {
+    if (mode === 'offline') pause();
   };
 
   setMode('offline');

@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { batchText, checkGuess, recapText, soundsLikeEnding, soundsLikeHint, spoken, unbackedCredits } from '../js/guess-check.js';
+import { batchText, checkGuess, recapText, soundsLikeEnding, soundsLikeHint, soundsLikePause, soundsLikeRedo, spoken, unbackedCredits } from '../js/guess-check.js';
 import { DATA } from '../js/data.js';
+import { DrillState } from '../js/state.js';
 
 const D = new Set(DATA.SATIRE.D);   // has STAIDER, not STAIRED
 const G = new Set(DATA.TISANE.G);
@@ -83,6 +84,29 @@ test('a challenge only ends on the user\'s own give-up or skip words', () => {
   for (const t of ['inertia', 'nitrate', 'retained', 'intreat', 't a i n t e r', 'hint', '', 'tender', 'pending', 'pastor']) {
     assert.equal(soundsLikeEnding(t), false, t);
   }
+});
+
+test('redo and pause are their own commands; "stop" no longer ends a challenge', () => {
+  for (const t of ['redo', 'Re-do.', 'do over', "let's do it over", 'start over', 'restart', 'reset']) assert.equal(soundsLikeRedo(t), true, t);
+  for (const t of ['retained', 'redone', 'hint', '', 'pause']) assert.equal(soundsLikeRedo(t), false, t);
+  for (const t of ['stop', 'Pause.', 'paws', 'quit', 'please stop', "I quit"]) assert.equal(soundsLikePause(t), true, t);
+  for (const t of ['pastor', 'quite', 'stoping', 'redo', '']) assert.equal(soundsLikePause(t), false, t);
+  for (const t of ['stop', 'quit', 'redo']) assert.equal(soundsLikeEnding(t), false, t);
+});
+
+test('restarting a challenge clears found words, hints and recap, and keeps the challenge', () => {
+  const s = new DrillState();
+  s.buildQueue();
+  s.loadPrompt(3);
+  const { stem, letter } = s.current;
+  const [w1, w2] = s.allWords;
+  s.markFound(w1);
+  s.advanceHint();
+  s.beginChallengeEnd('give_up');
+  s.restartCurrent();
+  assert.deepEqual([s.current.stem, s.current.letter, s.idx], [stem, letter, 3]);
+  assert.deepEqual([s.foundCount, s.current.hintLevel, s.awaitingAdvance], [0, 0, false]);
+  if (w2) assert.equal(s.markFound(w2), 'correct');
 });
 
 test('recap reads every word, then the shorter of missed / got', () => {
