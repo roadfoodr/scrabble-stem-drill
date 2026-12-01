@@ -30,6 +30,10 @@ const COMMAND_PATTERNS = {
   skip: /\bSKIP\b/,
   repeat: /\b(REPEAT|SAY (THAT|IT) AGAIN|WHAT WAS THE (STEM|PROMPT|CHALLENGE))\b/,
   giveUp: /\b(I GIVE UP|GIVE UP|FINISH|FINISHED|DONE|MOVE ON|END CHALLENGE|END THIS CHALLENGE|THATS ALL|THAT IS ALL)\b/,
+  // Start this challenge over: found words and hints cleared.
+  redo: /\b(REDO|RE DO|DO OVER|DO IT OVER|DO THIS OVER|DO THAT OVER|START OVER|START AGAIN|RESTART|RESET)\b/,
+  // Pause, as the Pause button does ("paws" is how a recognizer may spell it).
+  pause: /\b(PAUSE|PAUSED|PAWS|STOP|QUIT)\b/,
 };
 
 // What a lone "hint" has come back as (user's real-voice tests, plus close variants).
@@ -43,7 +47,7 @@ export function isAdvanceConfirmation(norm) {
   return READY.test(norm);
 }
 
-// Returns 'hint' | 'skip' | 'repeat' | 'giveUp' | null. Only short utterances or ones
+// Returns 'hint' | 'skip' | 'repeat' | 'giveUp' | 'redo' | 'pause' | null. Only short utterances or ones
 // that start with the command count, so "should I skip this one?" style questions
 // still route to chat when long.
 export function detectCommand(norm) {

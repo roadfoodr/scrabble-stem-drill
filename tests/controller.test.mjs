@@ -100,6 +100,47 @@ test('hints escalate and the reveal counts as missed', async () => {
   c.stop();
 });
 
+test('redo restarts the same challenge; it works from the recap too', async () => {
+  const { stt, tts, c, state } = setup();
+  await c.start();
+  stt.say('seating');
+  stt.say('hint');
+  await settle(c);
+  assert.equal(state.foundCount, 1);
+  stt.say('do over');
+  await settle(c);
+  assert.deepEqual([state.current.letter, state.foundCount, state.current.hintLevel], ['G', 0, 0]);
+  assert.equal(tts.spoken.at(-1), 'Starting over. Tisane plus G. Tell me all the bingos.');
+  assert.equal(stt.paused, false);
+  stt.say('teasing');
+  stt.say('I give up');
+  await settle(c);
+  assert.ok(state.awaitingAdvance);
+  stt.say('redo');
+  await settle(c);
+  assert.deepEqual([state.current.letter, state.foundCount, state.awaitingAdvance], ['G', 0, false]);
+  c.stop();
+});
+
+test('"stop" says it is pausing, keeps the mic closed, and asks the caller to pause', async () => {
+  for (const [said, inRecap] of [['stop', false], ['pause', true]]) {
+    const { stt, tts, c, state } = setup();
+    let pausedWith = null;
+    c.onPause = (m) => { pausedWith = m; c.stop(); };
+    await c.start();
+    stt.say('seating');
+    if (inRecap) stt.say('I give up');
+    await settle(c);
+    stt.say(said);
+    await settle(c);
+    assert.equal(tts.spoken.at(-1), "Pausing. Tap resume when you're back.");
+    assert.equal(pausedWith, 'Paused. Tap Resume to continue.');
+    assert.equal(stt.paused, true, 'mic stays closed');
+    assert.equal(state.foundCount, 1, 'progress kept for Resume');
+    assert.equal(state.awaitingAdvance, inRecap);
+  }
+});
+
 test('questions go to chat without unfound words; skip advances', async () => {
   const { stt, tts, c, chat, state } = setup();
   await c.start();

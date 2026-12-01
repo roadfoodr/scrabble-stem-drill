@@ -57,6 +57,15 @@ test('classify routes commands, questions, misses and noise', () => {
   assert.equal(classify('seating', ctx).type, 'guesses');
 });
 
+test('redo and pause commands', () => {
+  const ctx = { targets: G, found: none };
+  for (const t of ['redo', 'Re-do.', 'do over', "let's do it over", 'start over', 'can we start over', 'restart', 'reset']) {
+    assert.equal(classify(t, ctx).command, 'redo', t);
+  }
+  for (const t of ['stop', 'Pause.', 'paws', 'quit', 'please stop', 'I quit']) assert.equal(classify(t, ctx).command, 'pause', t);
+  for (const t of ['pastor', 'quite', 'redone']) assert.notEqual(classify(t, ctx).type, 'command', t);
+});
+
 test('hint synonyms that recognize more reliably than a lone "hint"', () => {
   const ctx = { targets: G, found: none };
   for (const t of ['clue', 'help', 'give me a clue', 'hints please']) assert.equal(classify(t, ctx).command, 'hint', t);

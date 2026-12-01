@@ -200,7 +200,8 @@ async function startController() {
   controller = new DrillController({ state: drillState, ...providers, options });
   controller.onUi = applyUiUpdate;
   controller.onProviders = (info) => { providerInfo = info; renderProviderPill(); };
-  controller.onIdle = () => { if (mode === 'running') pause('Paused after a few quiet minutes. Tap Resume to continue.'); };
+  // Quiet too long, or the user said "pause" / "stop" / "quit".
+  controller.onPause = (message) => { if (mode === 'running') pause(message); };
   window.__drill = controller;  // debugging hook
   if (new URLSearchParams(location.search).has('debug')) {
     const pre = $('debugLog');

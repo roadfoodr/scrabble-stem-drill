@@ -11,9 +11,9 @@ This is **v3**: Deepgram speech recognition and voice, a deterministic drill run
 3. Each correct word is confirmed with how many remain ("Seating and teasing. Six left."); found words appear on screen
 4. Say **hint** (or tap Hint) for progressive help: first two letters, then a pattern like "R blank T blank blank N S", then the word itself (which counts as missed)
 5. When you find the last word -- or say **I give up** / **finish** -- the app reads every valid word and the ones you missed; say **ready** to continue
-6. Say **skip** to move on immediately, **repeat** to hear the prompt again
+6. Say **skip** to move on immediately, **repeat** to hear the prompt again, **redo** (or **do over**, **start over**) to clear the current challenge and start it again
 7. Ask anything else ("what does tagines mean?") and get a short spoken answer. It never gives away unfound words
-8. Tap **Pause** any time; **Resume** picks up exactly where you left off. The drill also pauses itself after 4 quiet minutes or when the screen turns off (it holds a wake lock while running)
+8. Tap **Pause**, or say **pause** / **stop** / **quit**, any time; **Resume** picks up exactly where you left off. The drill also pauses itself after 4 quiet minutes or when the screen turns off (it holds a wake lock while running)
 
 ## Stems included
 

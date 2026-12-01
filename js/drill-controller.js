@@ -27,7 +27,7 @@ export class DrillController {
     this.opt = { ...DEFAULTS, ...options };
 
     this.onUi = null;         // ({ statusText?, heardText?, clearHeard? }) => void
-    this.onIdle = null;       // () => void   idle timeout reached; caller should pause
+    this.onPause = null;      // (message) => void   quiet too long, or the user said "pause": caller should pause
     this.onProviders = null;  // ({ stt, tts, chat, degraded }) => void
 
     this._active = false;
@@ -178,7 +178,7 @@ export class DrillController {
   // ordinary words: upper-case keyterms turned the user's "terrain" into "train".
   _keyterms() {
     const words = this.state.current ? Array.from(this.state.current.targets, (w) => w.toLowerCase()) : [];
-    return [...words, 'ready', 'hint', 'clue', 'skip', 'repeat'];
+    return [...words, 'ready', 'hint', 'clue', 'skip', 'repeat', 'redo', 'pause'];
   }
 
   // ---------- echo control ----------
@@ -265,6 +265,8 @@ export class DrillController {
       const c = classify(text, { targets: s.current.targets, found: s.current.found });
       if (c.type === 'command' && c.command === 'repeat') return this._speak(R.recap(s.getRecap()));
       if (c.type === 'command' && c.command === 'skip') return this._advance();
+      if (c.type === 'command' && c.command === 'redo') return this._redo();
+      if (c.type === 'command' && c.command === 'pause') return this._pause(R.pausingIdle(), 'Paused. Tap Resume to continue.');
       if (c.type === 'chat') return this._chat(text);
       if (c.type === 'noise' || c.type === 'empty') return;
       this._ui({ heardText: text });
@@ -278,6 +280,8 @@ export class DrillController {
         if (c.command === 'skip') return this._doSkip();
         if (c.command === 'repeat') return this._speak(R.prompt(s.current.stem, s.current.letter));
         if (c.command === 'giveUp') return this._endChallenge('give_up');
+        if (c.command === 'redo') return this._redo();
+        if (c.command === 'pause') return this._pause(R.pausingIdle(), 'Paused. Tap Resume to continue.');
         return;
       case 'guesses':
         return this._applyGuesses(c, text);
@@ -338,6 +342,22 @@ export class DrillController {
     s.skip();
     this._onNewChallenge();
     return this._speak(`${R.skipping()} ${R.prompt(s.current.stem, s.current.letter)}`);
+  }
+
+  // "Redo" / "do over": the same challenge from scratch, announced again.
+  async _redo() {
+    const s = this.state;
+    s.restartCurrent();
+    this._onNewChallenge();
+    return this._speak(`${R.startingOver()} ${R.prompt(s.current.stem, s.current.letter)}`);
+  }
+
+  // Say why, keeping the mic closed, then have the caller pause (as the Pause button does).
+  // Anything queued behind this never runs: pausing stops the controller.
+  async _pause(text, message) {
+    clearTimeout(this._idleTimer);
+    await this._speak(text, { hold: true });
+    if (this._active) this.onPause?.(message);
   }
 
   // lead: what to say first in the same breath (the last word found or revealed).
@@ -434,10 +454,7 @@ export class DrillController {
 
   _onIdleTimeout() {
     if (!this._active) return;
-    this._enqueue(async () => {
-      await this._speak(R.pausingIdle());
-      this.onIdle?.();
-    });
+    this._enqueue(() => this._pause(R.pausingIdle(), 'Paused after a few quiet minutes. Tap Resume to continue.'));
   }
 
   // ---------- UI ----------

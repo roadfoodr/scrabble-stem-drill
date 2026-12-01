@@ -111,3 +111,7 @@ export function skipping() {
 export function pausingIdle() {
   return "Pausing. Tap resume when you're back.";
 }
+
+export function startingOver() {
+  return 'Starting over.';
+}
