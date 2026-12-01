@@ -65,10 +65,24 @@ export function didntCatch() {
 }
 
 export function hint(h) {
-  // h from DrillState.advanceHint(); level 1 "One starts with RE.", level 2 "R blank T ..."
-  if (h.level === 1) return `One starts with ${h.word.slice(0, 2).split('').join(' ')}.`;
-  if (h.level === 2) return `${h.text}.`;
-  return h.text;
+  // h from DrillState.advanceHint(): "One starts with R E.", "One of them means: ...",
+  // or a pattern "R blank T ...".
+  if (h.kind === 'letters') return `One starts with ${h.word.slice(0, 2).split('').join(' ')}.`;
+  if (h.kind === 'definition') return `One of them means: ${speakableDefinition(h.text)}.`;
+  return /[.!?]$/.test(h.text) ? h.text : `${h.text}.`;
+}
+
+// A definition read aloud: "aigrette (a tuft of feathers)" -> "aigrette, a tuft of feathers";
+// a leading dash ("— used to toast one's health") is dropped.
+export function speakableDefinition(def) {
+  return String(def || '')
+    .replace(/^\s*[—–-]\s*/, '')
+    .replace(/\s*\(\s*/g, ', ')
+    .replace(/\s*\)\s*/g, ' ')
+    .replace(/\s+([;,])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[.;,]$/, '');
 }
 
 export function reveal(word, remaining) {

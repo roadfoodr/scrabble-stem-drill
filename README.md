@@ -9,7 +9,7 @@ This is **v3**: Deepgram speech recognition and voice, a deterministic drill run
 1. Tap **Start** -- the app announces a stem + letter ("Tisane plus G. Tell me all the bingos.")
 2. Say the bingos you can think of -- whole words or spelled letter by letter, one at a time or several in one breath
 3. Each correct word is confirmed with how many remain ("Seating and teasing. Six left."); found words appear on screen
-4. Say **hint** (or tap Hint) for progressive help: first two letters, then a pattern like "R blank T blank blank N S", then the word itself (which counts as missed)
+4. Say **hint** (or tap Hint) for progressive help about one randomly chosen word you haven't found: its definition and its first two letters (in random order), then a pattern like "R blank T blank blank N S", then the word itself (which counts as missed). When the definition nearly says the word ("one that stains"), it comes after the pattern instead. The recap lists every word with its definition
 5. When you find the last word -- or say **I give up** / **finish** -- the app reads every valid word and the ones you missed; say **ready** to continue
 6. Say **skip** to move on immediately, **repeat** to hear the prompt again, **redo** (or **do over**, **start over**) to clear the current challenge and start it again
 7. Ask anything else ("what does tagines mean?") and get a short spoken answer. It never gives away unfound words

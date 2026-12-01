@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DrillController } from '../js/drill-controller.js';
 import { DrillState } from '../js/state.js';
+import { DATA, DEFINITIONS, GIVEAWAY_DEFINITIONS } from '../js/data.js';
+import { speakableDefinition } from '../js/replies.js';
 
 class FakeStt {
   constructor() { this.label = 'fake'; this.paused = false; this.keyterms = null; }
@@ -26,6 +28,7 @@ class FakeChat {
 
 function setup({ chat = new FakeChat() } = {}) {
   const state = new DrillState();
+  state.random = () => 0.9;   // hints pick TEASING (last of G), whose definition is a give-away
   state.queue = [{ stem: 'TISANE', letter: 'G' }, { stem: 'TISANE', letter: 'E' }];
   state.loadPrompt(0);
   const stt = new FakeStt(), tts = new FakeTts();
@@ -90,14 +93,43 @@ test('hints escalate and the reveal counts as missed', async () => {
   const { tts, c, state } = setup();
   await c.start();
   await c.hint();
-  assert.match(tts.spoken.at(-1), /^One starts with [A-Z] [A-Z]\.$/);
+  assert.equal(tts.spoken.at(-1), 'One starts with T E.');
   await c.hint();
-  assert.match(tts.spoken.at(-1), /blank/);
+  assert.match(tts.spoken.at(-1), /^T E [A-Z ]*blank/);
   await c.hint();
-  assert.match(tts.spoken.at(-1), /^The word is [a-z]+: /);
+  assert.equal(tts.spoken.at(-1), 'One of them means: present participle of tease.', 'a give-away definition comes third');
+  await c.hint();
+  assert.match(tts.spoken.at(-1), /^The word is teasing: /);
   assert.equal(state.foundWords.length, 0, 'revealed word is not credited as found');
   assert.equal(state.completedWords.length, 1);
   c.stop();
+});
+
+test('a plain definition comes first or second, and finding another word keeps the hints', async () => {
+  const { stt, tts, c, state } = setup();
+  state.random = () => 0.3;     // GENISTA, definition first
+  await c.start();
+  await c.hint();
+  assert.equal(tts.spoken.at(-1), 'One of them means: a shrub with yellow flowers.');
+  stt.say('seating');
+  await settle(c);
+  await c.hint();
+  assert.equal(tts.spoken.at(-1), 'One starts with G E.');
+  state.random = () => 0.9;     // a fresh word only once GENISTA is found
+  stt.say('genista');
+  await settle(c);
+  state.random = () => 0;       // EASTING (give-away), letters first
+  await c.hint();
+  assert.equal(tts.spoken.at(-1), 'One starts with E A.');
+  c.stop();
+});
+
+test('every word has a definition; spoken definitions lose brackets and a leading dash', () => {
+  const words = new Set(Object.values(DATA).flatMap((l) => Object.values(l).flat()));
+  for (const w of words) assert.ok(DEFINITIONS[w]?.trim(), `definition for ${w}`);
+  for (const w of GIVEAWAY_DEFINITIONS) assert.ok(words.has(w), `${w} is a drill word`);
+  assert.equal(speakableDefinition('aigrette (a tuft of feathers)'), 'aigrette, a tuft of feathers');
+  assert.equal(speakableDefinition("— used to toast one's health"), "used to toast one's health");
 });
 
 test('redo restarts the same challenge; it works from the recap too', async () => {

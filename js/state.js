@@ -1,10 +1,11 @@
-import { DATA } from './data.js';
+import { DATA, DEFINITIONS, GIVEAWAY_DEFINITIONS } from './data.js';
 
 export class DrillState {
   constructor() {
     this.queue = [];
     this.idx = 0;
     this.current = null;
+    this.random = Math.random;  // tests replace this to pick hint words and order
   }
 
   buildQueue() {
@@ -34,6 +35,7 @@ export class DrillState {
       found: new Set(),
       hinted: new Set(),
       hintLevel: 0,
+      hintPlan: null,
       pendingAdvanceReason: null,
     };
   }
@@ -81,6 +83,7 @@ export class DrillState {
   resetHintLevel() {
     if (this.current) {
       this.current.hintLevel = 0;
+      this.current.hintPlan = null;
     }
   }
 
@@ -93,33 +96,57 @@ export class DrillState {
     if (source === 'hint') {
       this.current.hinted.add(norm);
     }
-    this.resetHintLevel();
+    // Finding the hinted word ends its hints; finding another word leaves them where they are.
+    if (this.current.hintPlan?.word === norm) this.resetHintLevel();
     return 'correct';
   }
 
+  // Hints follow one randomly chosen unfound word until it is found or revealed.
+  // Definition and first letters come first in random order, then the pattern, then the
+  // word itself; a definition that gives the word away moves to third.
+  // Returns { kind: 'letters' | 'definition' | 'pattern' | 'reveal', word, text, displayText }.
   advanceHint() {
     if (!this.current) return null;
-    this.current.hintLevel += 1;
     const remaining = this.remainingWords;
     if (remaining.length <= 0) {
-      return { level: 0, text: 'You already have them all.', displayText: 'You already have them all.' };
+      return { kind: 'none', level: 0, text: 'You already have them all.', displayText: 'You already have them all.' };
     }
 
-    const target = remaining[0];
-    const level = this.current.hintLevel;
+    let plan = this.current.hintPlan;
+    if (!plan || !remaining.includes(plan.word)) {
+      plan = this.current.hintPlan = this._newHintPlan(remaining);
+    }
+    const kind = plan.steps[plan.step];
+    plan.step += 1;
+    this.current.hintLevel = plan.step;
+    const target = plan.word;
+    const level = plan.step;
 
-    if (level === 1) {
+    if (kind === 'letters') {
       const text = `One starts with ${target.slice(0, 2)}.`;
-      return { level, text, displayText: text, word: target };
-    } else if (level === 2) {
+      return { kind, level, text, displayText: text, word: target };
+    }
+    if (kind === 'definition') {
+      const text = DEFINITIONS[target];
+      return { kind, level, text, displayText: text, word: target };
+    }
+    if (kind === 'pattern') {
       const revealIndexes = this._getPatternRevealIndexes(target);
       const spokenPattern = this._renderPattern(target, revealIndexes, 'blank');
       const displayPattern = this._renderPattern(target, revealIndexes, '_');
-      return { level, text: spokenPattern, displayText: displayPattern, word: target };
-    } else {
-      this.resetHintLevel();
-      return { level: 3, text: target, displayText: target, word: target, autoComplete: true };
+      return { kind, level, text: spokenPattern, displayText: displayPattern, word: target };
     }
+    this.resetHintLevel();
+    return { kind: 'reveal', level, text: target, displayText: target, word: target, autoComplete: true };
+  }
+
+  _newHintPlan(remaining) {
+    const word = remaining[Math.floor(this.random() * remaining.length)];
+    let steps;
+    if (!DEFINITIONS[word]) steps = ['letters', 'pattern', 'reveal'];
+    else if (GIVEAWAY_DEFINITIONS.has(word)) steps = ['letters', 'pattern', 'definition', 'reveal'];
+    else steps = [...(this.random() < 0.5 ? ['definition', 'letters'] : ['letters', 'definition']), 'pattern', 'reveal'];
+    return { word, steps, step: 0 };
   }
 
   _getPatternRevealIndexes(target) {
@@ -225,6 +252,7 @@ export class DrillState {
         found: Array.from(this.current.found),
         hinted: Array.from(this.current.hinted),
         hintLevel: this.current.hintLevel,
+        hintPlan: this.current.hintPlan,
         pendingAdvanceReason: this.current.pendingAdvanceReason,
       } : null,
     };
@@ -243,6 +271,7 @@ export class DrillState {
         found: new Set(snapshot.current.found),
         hinted: new Set(snapshot.current.hinted || []),
         hintLevel: snapshot.current.hintLevel,
+        hintPlan: snapshot.current.hintPlan ? { ...snapshot.current.hintPlan, steps: [...snapshot.current.hintPlan.steps] } : null,
         pendingAdvanceReason: snapshot.current.pendingAdvanceReason || null,
       };
     }
