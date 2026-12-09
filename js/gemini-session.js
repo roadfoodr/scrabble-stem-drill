@@ -1,4 +1,4 @@
-const MODEL = 'models/gemini-3.8-live';
+export const MODEL = 'models/gemini-4-live';
 // Tool calls arriving within this window are answered as one batch.
 const TOOL_BATCH_MS = 120;
 

@@ -1,4 +1,4 @@
-import { GeminiSession } from './gemini-session.js';
+import { GeminiSession, MODEL } from './gemini-session.js';
 import { AudioCapture } from './audio-capture.js';
 import { AudioPlayback } from './audio-playback.js';
 import { buildChallengePrompt } from './system-prompt.js';
@@ -302,7 +302,7 @@ export class GeminiDrill {
       this._capture.onChunk = (pcm) => this._onMicChunk(pcm);
     }
     this._sendKickoff(session);
-    this._log('conn', `session open: ${this.state.promptText}`);
+    this._log('conn', `session open: ${this.state.promptText} (${MODEL.replace(/^models\//, '')})`);
     this._emitUiUpdate({ statusText: 'Listening…' });
   }
 
